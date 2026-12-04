@@ -1,0 +1,973 @@
+// ---------- v9.2 ----------
+// ---------- BioAnalytica SA ----------
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hamilton Trace Viewer</title>
+<style>
+  :root{--ink:#2B2F33;--muted:#6B7178;--line:#E6E8EB;--axis:#C9CDD2;--red:#C62828;--redbg:#FBE9E9;--amber:#B26A00;--amberbg:#FFF4E0;--gray:#A7ADB4;--blue:#3B78C4;--bluebg:#EAF1FB;--teal:#1E8C7E;--bg:#F6F7F8;--card:#FFFFFF;color-scheme:light}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg);font-size:14px}
+  header{padding:16px 24px 6px;display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0 0 2px}
+  .sub{color:var(--muted);font-size:13px}
+  main{padding:6px 24px 40px;max-width:1500px;margin:0 auto}
+  .drop{border:2px dashed var(--axis);border-radius:12px;background:var(--card);padding:36px;text-align:center;cursor:pointer;transition:.15s;margin-top:8px}
+  .drop.over{border-color:var(--blue);background:var(--bluebg)}
+  .drop b{font-size:16px}
+  .hint{color:var(--muted);margin-top:6px;font-size:13px}
+  .btn{display:inline-block;padding:7px 14px;border-radius:8px;background:var(--ink);color:#fff;font-weight:600;border:0;cursor:pointer;font-size:13px;font-family:inherit}
+  .btn.light{background:#fff;color:var(--ink);border:1px solid var(--axis)}
+  .btn.small{padding:4px 9px;font-size:12px;font-weight:500}
+  .card{background:var(--card);border-radius:12px;padding:14px 18px;margin-top:14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+  .card h2{font-size:15px;margin:0 0 4px}
+  .desc{color:var(--muted);font-size:12.5px;margin-bottom:8px}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:12px;margin-top:14px}
+  .tile{background:var(--card);border-radius:12px;padding:11px 14px;box-shadow:0 1px 2px rgba(0,0,0,.05);border-left:4px solid var(--gray)}
+  .tile.bad{border-left-color:var(--red)} .tile.bad .v{color:var(--red)}
+  .tile.warn{border-left-color:var(--amber)} .tile.warn .v{color:var(--amber)}
+  .tile.good{border-left-color:var(--teal)} .tile.good .v{color:var(--teal)}
+  .tile .v{font-size:20px;font-weight:700;margin-top:2px;word-break:break-word}
+  .tile .k{color:var(--muted);font-size:12px}
+  .tile .n{color:var(--muted);font-size:11.5px;margin-top:2px;word-break:break-word}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  label.f{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+  input[type=text],input[type=search],select{padding:6px 8px;border:1px solid var(--axis);border-radius:6px;font:inherit;font-size:13px;color:var(--ink);background:#fff}
+  input[type=search]{width:260px}
+  .chk{display:inline-flex;align-items:center;gap:5px;font-size:13px;cursor:pointer;user-select:none}
+  svg{display:block;width:100%;height:auto}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px;font-size:12px}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .sw{width:14px;height:10px;border-radius:2px;display:inline-block}
+  #tip{position:fixed;pointer-events:none;background:#fff;border:1px solid var(--axis);border-radius:8px;padding:7px 10px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none;z-index:20;max-width:420px;line-height:1.45;word-break:break-word}
+  #tip b{display:block}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th,td{border-bottom:1px solid var(--line);padding:4px 7px;text-align:left;vertical-align:top}
+  th{background:#EEF0F2;position:sticky;top:0;z-index:1;font-weight:600}
+  td.mono{white-space:nowrap} td.mono,.mono{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:12px}
+  tr.err td{background:var(--redbg)} tr.warn td{background:var(--amberbg)}
+  tr.click{cursor:pointer} tr.click:hover td{background:#EEF3FA}
+  tr.sel td{outline:2px solid var(--blue);outline-offset:-2px}
+  .tablewrap{max-height:560px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+  .pill{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600;background:#EEF0F2;color:var(--muted);white-space:nowrap}
+  .pill.err{background:var(--red);color:#fff} .pill.warn{background:var(--amber);color:#fff} .pill.start{background:var(--bluebg);color:var(--blue)} .pill.complete{background:#E5F3F1;color:var(--teal)}
+  .x{display:inline-block;margin-left:6px;padding:0 6px;border-radius:9px;background:var(--ink);color:#fff;font-size:11px}
+  .hidebtn{white-space:nowrap;border:0;background:none;color:var(--muted);cursor:pointer;font-size:11.5px;text-decoration:underline;padding:0}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap}
+  .tabs button{border:1px solid var(--axis);background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:12.5px}
+  .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .note{font-size:12px;color:var(--muted);margin-top:8px}
+  .hidden{display:none !important}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:1000px){.grid2{grid-template-columns:1fr}}
+  .detail{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:#FBFBFC;margin-top:10px}
+  .detail .full{white-space:pre-wrap;word-break:break-word;font-family:Consolas,Menlo,monospace;font-size:12.5px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px}
+  .ctx td{font-size:11.5px;color:var(--muted)} .ctx tr.me td{color:var(--ink);font-weight:600;background:var(--bluebg)}
+  .noise{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .noise span{background:#EEF0F2;border-radius:12px;padding:2px 4px 2px 10px;font-size:12px;display:inline-flex;align-items:center;gap:4px}
+  .noise span button{border:0;background:none;cursor:pointer;color:var(--muted);font-size:13px;line-height:1}
+  .files{display:flex;gap:6px;flex-wrap:wrap}
+  .files button{border:1px solid var(--axis);background:#fff;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit;font-size:12.5px;text-align:left;max-width:340px}
+  .files button.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+  .files .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+  .barcell{display:flex;align-items:center;gap:6px}
+  .barcell i{display:inline-block;height:8px;border-radius:2px;background:var(--blue)}
+  .err-text{color:var(--red);font-weight:600}
+  .sticky-bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Hamilton Trace Viewer</h1>
+    <div class="sub">Drop one or more VENUS trace files (.trc). Errors are shown in <b style="color:var(--red)">red</b>, warnings in <b style="color:var(--amber)">orange</b>. Files stay on your computer, nothing is uploaded.</div>
+  </div>
+  <div class="row">
+    <button class="btn light hidden" id="addMore" type="button">Add more files</button>
+    <button class="btn light hidden" id="clearAll" type="button">Close all files</button>
+  </div>
+</header>
+<main>
+  <div id="drop" class="drop">
+    <b>Drop .trc files here</b>
+    <div class="hint">or click to choose (you can select several). Usually in C:\Program Files (x86)\Hamilton\LogFiles, files ending in _Trace.trc</div>
+    <button class="btn" type="button" style="margin-top:12px">Choose files</button>
+    <input id="file" type="file" accept=".trc,.txt,.log" multiple class="hidden">
+    <div id="err" class="err-text" style="margin-top:10px"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <!-- list of loaded runs -->
+    <div class="card" id="runsCard">
+      <h2>Loaded runs</h2>
+      <div class="desc">Click a run to look at it. The table compares all loaded runs.</div>
+      <div class="tablewrap" style="max-height:220px"><table id="runsTable"></table></div>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <!-- operator choices and run details -->
+    <div class="card" id="choicesCard">
+      <div class="row" style="justify-content:space-between">
+        <div><h2>Operator choices and run details</h2>
+        <div class="desc">What the operator saw and chose during the run, and the values the method wrote down after each choice. Tick the parts you want to see. Click any row to open it in the trace log.</div></div>
+      </div>
+      <div class="row" id="chShow" style="margin-bottom:8px">
+        <span class="chk"><input type="checkbox" data-part="dlg" checked>Dialogs and answers</span>
+        <span class="chk"><input type="checkbox" data-part="val" checked>Values written after each dialog</span>
+        <span class="chk"><input type="checkbox" data-part="arr" checked>Lists around dialogs (for example selected processes)</span>
+        <span class="chk"><input type="checkbox" data-part="load" checked>Loaded carriers</span>
+        <span class="chk"><input type="checkbox" data-part="kw" checked>Lines with my keywords</span>
+      </div>
+      <details style="margin-bottom:8px"><summary class="note" style="cursor:pointer;margin:0">My keywords (trace lines that contain any of these are listed under "Lines with my keywords")</summary>
+        <div class="row" style="margin-top:6px"><input type="text" id="kwNew" placeholder="Add a keyword, for example Sample Number"><button class="btn light small" id="kwAdd" type="button">Add</button><button class="btn light small" id="kwReset" type="button">Reset to default list</button></div>
+        <div class="noise" id="kwList"></div>
+      </details>
+      <div id="choices"></div>
+    </div>
+
+    <!-- timeline (hidden until the user opens it) -->
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><h2>Run timeline</h2><div class="desc" id="tlDesc">Hidden. Click "Show timeline" to see it.</div></div>
+        <div class="row"><button class="btn light small hidden" id="zoomOut" type="button">Zoom out</button><button class="btn light small hidden" id="zoomReset" type="button">Show whole run</button><button class="btn light small" id="tlToggle" type="button">Show timeline</button></div>
+      </div>
+      <div id="tlBody" class="hidden">
+        <div id="timeline"></div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <!-- problems -->
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><h2>Errors and warnings</h2>
+          <div class="row"><span class="chk"><input type="checkbox" id="showErr" checked><span id="showErrTxt">Errors</span></span><span class="chk"><input type="checkbox" id="showWarn" checked><span id="showWarnTxt">Warnings</span></span></div></div>
+        <div class="desc">Errors = lines with status "error" or "complete with error". Warnings = other lines whose text mentions error, failed, exception, abort or similar. Click a row to see it in the log.</div>
+        <div class="tablewrap" style="max-height:330px" id="problems"></div>
+      </div>
+      <!-- step times -->
+      <div class="card">
+        <h2>Where the time went</h2>
+        <div class="tabs" id="timeTabs" style="margin-bottom:8px"></div>
+        <div class="tablewrap" style="max-height:300px" id="steptimes"></div>
+      </div>
+    </div>
+
+    <!-- pipetting -->
+    <div class="card" id="pipCard">
+      <div class="row" style="justify-content:space-between">
+        <div><h2>Method steps and pipetting</h2>
+        <div class="desc">Method steps are found from the method's own trace headings (submethods and lines like ***** Step name *****). Each pipetting row is one channel: what, where, how much, OK or error. Click a method step to show only its pipetting.</div></div>
+        <label class="f" title="Lines (USER or TRACELEVEL trace) that contain this text become the method step names. Leave empty for automatic.">Step marker text (optional)<input type="text" id="marker" placeholder="automatic, or e.g. Step"></label>
+      </div>
+      <div class="tablewrap" style="max-height:300px" id="sections"></div>
+      <div class="row" style="margin:12px 0 8px">
+        <label class="f">Method step<select id="pSec" style="max-width:320px"></select></label>
+        <label class="f">Action<select id="pAct"><option value="">All</option><option>Aspirate</option><option>Dispense</option><option value="tip">Tip pick up / eject</option></select></label>
+        <label class="f">Result<select id="pRes"><option value="">All</option><option value="ok">OK only</option><option value="err">Errors only</option></select></label>
+        <label class="f">Find labware or position<input type="search" id="pFind" placeholder="e.g. A2 or Sample" style="width:200px"></label>
+        <button class="btn light small" id="pClear" type="button" style="align-self:end">Clear</button>
+        <button class="btn light small" id="pCopy" type="button" style="align-self:end">Copy table</button>
+        <button class="btn light small" id="pCsv" type="button" style="align-self:end">Download as CSV</button>
+      </div>
+      <div class="note" id="pCount" style="margin:0 0 6px"></div>
+      <div class="tablewrap" style="max-height:480px" id="pip"></div>
+    </div>
+
+    <!-- log -->
+    <div class="card">
+      <h2>Trace log</h2>
+      <div class="sticky-bar">
+        <div class="row" style="margin-bottom:8px">
+          <div class="tabs" id="quick"></div>
+        </div>
+        <div class="row">
+          <input type="search" id="search" placeholder="Search text (several words = all must match)">
+          <label class="f">Source<select id="fSource"></select></label>
+          <label class="f">Step<select id="fStep" style="max-width:240px"></select></label>
+          <label class="f">Status<select id="fStatus"><option value="">All</option><option>start</option><option>progress</option><option>complete</option><option value="__err">error (any)</option></select></label>
+          <span class="chk"><input type="checkbox" id="hideNoise" checked><span>Hide noise</span> <span class="note" id="hiddenCount" style="margin:0"></span></span>
+          <span class="chk"><input type="checkbox" id="merge" checked>Merge repeated lines</span>
+          <button class="btn light small" id="clearF" type="button">Clear filters</button>
+          <button class="btn light small" id="exportCsv" type="button">Download filtered as CSV</button>
+          <button class="btn light small" id="copyRows" type="button">Copy filtered</button>
+          <span class="note" id="copyMsg" style="margin:0"></span>
+        </div>
+        <details style="margin-top:8px"><summary class="note" style="cursor:pointer;margin:0">Noise list (lines that contain any of these texts are hidden when "Hide noise" is on; errors are never hidden)</summary>
+          <div class="row" style="margin-top:6px"><input type="text" id="noiseNew" placeholder="Add text to hide, for example TRACELEVEL"><button class="btn light small" id="noiseAdd" type="button">Add</button><button class="btn light small" id="noiseReset" type="button">Reset to default list</button></div>
+          <div class="noise" id="noiseList"></div>
+        </details>
+      </div>
+      <div class="note" id="logCount" style="margin:4px 0 6px"></div>
+      <div class="tablewrap" id="logWrap"><table id="logTable"></table></div>
+      <div class="row" style="margin-top:8px"><button class="btn light small hidden" id="more" type="button">Show more</button></div>
+      <div id="detail"></div>
+    </div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+/* =====================================================================
+   Hamilton Trace Viewer by Savvas Kastamoulas @ BioAnalytica SA
+   Reads Hamilton VENUS trace files (.trc) and shows a run summary,
+   a timeline, errors, time per step and a filterable log.
+
+   Trace line format:
+     2023-11-08 16:41:33.126 SYSTEM : Execute method - error; <details>
+     <date> <time.ms>        <source> : <step> - <status>; <details>
+   Lines without a time stamp belong to the line before them.
+   ===================================================================== */
+
+// ---------- colours ----------
+const C = { red:'#C62828', redbg:'#FBE9E9', amber:'#B26A00', gray:'#A7ADB4', blue:'#3B78C4', teal:'#1E8C7E', ink:'#2B2F33', muted:'#6B7178', line:'#E6E8EB', axis:'#C9CDD2' };
+
+// ---------- default noise list (text pieces; a line is "noise" if "source : step" contains one) ----------
+const DEFAULT_NOISE = ['TRACELEVEL', 'ARRAYTOOLS', 'DEBUG', 'TIPMANAGEMENTLIBRARYCOMINTERFACE', '_Method::HSLTime', 'StrTokenize', 'Logging_GetErrorDescription', '_DATA_TranslateVectorCustomDialogsErrorCodes', 'File checksum'];
+
+// ---------- words that make a non-error line a warning ----------
+const WARN_RX = /\b(error|errors|failed|failure|fail|exception|abort(ed)?|cancel(l?ed)?|timeout|timed out|not found|invalid|wrong type|warning|could not|cannot|can't)\b/i;
+// step names that contain "error" but are normal library calls (never a warning by name alone)
+// (only the details text and the status are checked, never the step name)
+
+// ---------- app state ----------
+let RUNS = [];            // every loaded file, analysed
+let cur = 0;              // index of the run shown
+let view = null;          // current zoom window [t0, t1] in ms
+let shown = 400;          // how many log rows are shown (grows with "Show more")
+let selId = null;         // selected log line id
+let timeTab = 'instrument';
+let quick = 'all';
+let noise = loadNoise();
+
+/* ===================== reading files ===================== */
+const drop = document.getElementById('drop'), fileIn = document.getElementById('file');
+drop.addEventListener('click', () => fileIn.click());
+document.getElementById('addMore').onclick = () => fileIn.click();
+document.getElementById('clearAll').onclick = () => { RUNS = []; showApp(); };
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); readFiles(e.dataTransfer.files); });
+document.body.addEventListener('dragover', e => e.preventDefault());
+document.body.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) readFiles(e.dataTransfer.files); });
+fileIn.addEventListener('change', () => { readFiles(fileIn.files); fileIn.value = ''; });
+
+// Reads every file, decodes the text (Windows-1252 or UTF-16), analyses it and adds it to RUNS.
+async function readFiles(list) {
+  const errBox = document.getElementById('err'); errBox.textContent = '';
+  const before = RUNS.length; let lastAdded = null;
+  for (const f of [...list]) {
+    try {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let text;
+      if (buf[0] === 0xFF && buf[1] === 0xFE) text = new TextDecoder('utf-16le').decode(buf);
+      else if (buf[0] === 0xFE && buf[1] === 0xFF) text = new TextDecoder('utf-16be').decode(buf);
+      else if (buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) text = new TextDecoder('utf-8').decode(buf);
+      else text = new TextDecoder('windows-1252').decode(buf);
+      const run = analyse(text, f.name);
+      if (!run.lines.length) throw new Error('no trace lines with a time stamp found');
+      RUNS.push(run); lastAdded = run;
+    } catch (e) { errBox.textContent += f.name + ': ' + e.message + '   '; }
+  }
+  RUNS.sort((a, b) => a.t0 - b.t0);
+  if (RUNS.length > before) { cur = RUNS.indexOf(lastAdded); showApp(); }
+}
+
+/* ===================== parsing ===================== */
+const TS_RX = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?\s?(.*)$/;
+
+// Turns the file text into a list of line objects:
+// { id, t (ms), time (text), source, step, status, detail, raw, level ('err'|'warn'|''), dur (ms, on start/complete pairs) }
+function parse(text) {
+  const out = [];
+  const rows = text.split(/\r?\n/);
+  for (const raw of rows) {
+    if (!raw.trim()) continue;
+    const m = raw.match(TS_RX);
+    if (!m) { // continuation of the previous line
+      if (out.length) { out[out.length - 1].detail += '\n' + raw; out[out.length - 1].raw += '\n' + raw; }
+      continue;
+    }
+    const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +(m[7] || '0').padEnd(3, '0')).getTime();
+    let rest = m[8], source = '', body = rest;
+    const ci = rest.indexOf(' : ');
+    if (rest.startsWith(': ')) { body = rest.slice(2); }
+    else if (ci >= 0) { source = rest.slice(0, ci).trim(); body = rest.slice(ci + 3); }
+    let head = body, detail = '';
+    const si = body.indexOf(';');
+    if (si >= 0) { head = body.slice(0, si); detail = body.slice(si + 1).trim(); }
+    let step = head.trim(), status = '';
+    const di = head.lastIndexOf(' - ');
+    if (di >= 0) { step = head.slice(0, di).trim(); status = head.slice(di + 3).trim().toLowerCase(); }
+    out.push({ id: out.length, t, time: m[4] + ':' + m[5] + ':' + m[6] + '.' + (m[7] || '0').padEnd(3, '0'), date: m[1] + '-' + m[2] + '-' + m[3], source, step, status, detail, raw, level: '', dur: null, pair: null });
+  }
+  return out;
+}
+
+// Classifies lines, pairs start/complete lines, and builds the run summary.
+function analyse(text, name) {
+  const lines = parse(text);
+  // 1) error / warning level
+  for (const l of lines) {
+    if (/error/.test(l.status)) l.level = 'err';
+    else if (l.detail && WARN_RX.test(l.detail) && !/^(no|0)\s+error/i.test(l.detail)) l.level = 'warn';
+  }
+  // 2) pair "start" with the next "complete" (or "error") of the same source + step
+  const open = new Map();
+  for (const l of lines) {
+    const k = l.source + '|' + l.step;
+    if (l.status === 'start') { if (!open.has(k)) open.set(k, []); open.get(k).push(l); }
+    else if (/^complete|error/.test(l.status) && open.has(k) && open.get(k).length) {
+      const s = open.get(k).pop(); s.dur = l.t - s.t; l.dur = s.dur; s.pair = l.id; l.pair = s.id;
+      if (l.level === 'err') s.endErr = true;
+    }
+  }
+  // 3) summary
+  const sys = lines.filter(l => l.source === 'SYSTEM');
+  const find = (rx, list = lines) => list.find(l => rx.test(l.raw));
+  const methodLine = find(/Method file/i, sys);
+  const methodPath = methodLine ? (methodLine.detail.match(/Method file\s+(.*)$/i) || [, ''])[1].trim() : '';
+  const method = methodPath ? methodPath.split(/[\\/]/).pop().replace(/\.(hsl|med)$/i, '') : name.replace(/_[0-9a-f]{32}_Trace\.trc$/i, '').replace(/\.trc$/i, '');
+  const venus = (find(/Venus software version/i) || {}).raw;
+  const user = (find(/User name:/i, sys) || {}).detail;
+  const startL = lines.find(l => l.source === 'SYSTEM' && /^Start method$/i.test(l.step) && l.status === 'start');
+  const endL = [...lines].reverse().find(l => l.source === 'SYSTEM' && /^End method$/i.test(l.step));
+  const execErr = lines.filter(l => l.source === 'SYSTEM' && l.level === 'err');
+  const aborted = lines.some(l => /abort/i.test(l.step) || (l.source === 'SYSTEM' && /abort/i.test(l.detail)));
+  const errs = lines.filter(l => l.level === 'err'), warns = lines.filter(l => l.level === 'warn');
+  let result, resultLevel;
+  if (execErr.length) { result = 'Stopped by error'; resultLevel = 'bad'; }
+  else if (aborted) { result = 'Aborted'; resultLevel = 'bad'; }
+  else if (!endL) { result = 'No end found (running or crashed)'; resultLevel = 'warn'; }
+  else if (errs.length) { result = 'Finished, with errors'; resultLevel = 'warn'; }
+  else { result = 'Finished OK'; resultLevel = 'good'; }
+  const simulation = lines.some(l => /simulation mode on/i.test(l.raw)) ? true : null;
+  // time window: from first to last line, but ignore the "File checksum" line written later
+  const real = lines.filter(l => !/File checksum/i.test(l.step));
+  const t0 = real[0].t, t1 = real[real.length - 1].t;
+  // longest pause between two following lines
+  let gap = { ms: 0, at: null };
+  for (let i = 1; i < real.length; i++) { const g = real[i].t - real[i - 1].t; if (g > gap.ms) gap = { ms: g, at: real[i - 1] }; }
+  const runStart = startL ? startL.t : t0;
+  const res = { name, method, methodPath, venus: venus ? venus.replace(/^.*version:\s*/i, '') : '', user: user ? user.replace(/^User name:\s*/i, '') : '', lines, errs, warns, result, resultLevel, simulation, t0, t1, runStart, gap, firstErr: errs[0] || null };
+  buildPipetting(res, '');
+  return res;
+}
+
+/* ===================== method steps and pipetting =====================
+   Method step names: taken from the method's own trace lines (USER / TRACELEVEL trace):
+     - submethod markers: "Submethod: X" / "Start Submethod : X" ... "Submethod Complete: X"
+     - banner lines: text between rows of *** or --- or >>> or ===, e.g. "******** Add water ********"
+     - "Group start" lines (the next text line is the name)
+     - or, if a marker text is set, every trace line that contains it
+   Pipetting rows: Microlab STAR "(Single Step)" Aspirate / Dispense / Tip Pick Up / Tip Eject lines,
+   split into one row per channel ("> channel 2: Labware, A2, 200 uL").
+   ===================================================================== */
+const HELPER_RX = /^(FUNCTION\s*:|.*\b(START|FINISH|BEGIN|END)\b\s*-*\s*$|Defined variables|Input Sequences|Manipulated Sequences|Trace Run Inputs|HSL Code Complete)/i;
+const RECOVERY_RX = /\b(bottom|air|cancel|exclude|retry|repeat|continue|next|abort|skip|default|barcode)\b/i;
+function cleanHeading(t) { return t.replace(/^\s*(START|BEGIN)\s*:\s*/i, '').replace(/[*=#~_<>|]{2,}/g, ' ').replace(/-{3,}/g, ' ').replace(/\s+/g, ' ').trim(); }
+function isTraceLine(l) { return /^(USER|TRACELEVEL)$/i.test(l.source) || /^trace/i.test(l.step); }
+
+function buildPipetting(run, marker) {
+  const lines = run.lines;
+  const subStack = []; let banner = ''; let groupNext = false; let label = 'Start of method';
+  const secs = []; const secOf = new Map(); let curSec = null;
+  const useLabel = (t, l) => { if (!t || t === label) return; label = t; curSec = null; };
+  const getSec = l => {
+    if (!curSec) { curSec = { name: label, first: l.t, last: l.t, asp: 0, dsp: 0, tips: 0, vols: new Set(), err: 0, rows: 0, id: l.id, idx: secs.length }; secs.push(curSec); }
+    return curSec;
+  };
+  const rows = [];
+  const mk = marker ? marker.toLowerCase() : '';
+  for (const l of lines) {
+    // ---- method step names ----
+    if (isTraceLine(l) && l.detail) {
+      const d = l.detail;
+      if (mk) { if (d.toLowerCase().includes(mk)) useLabel(cleanHeading(d), l); }
+      else {
+        let m;
+        if ((m = d.match(/submethod\s*complete\s*:?\s*([^<>*=]+)/i))) { subStack.pop(); useLabel(subStack.length ? subStack[subStack.length - 1] : (banner || 'Main method'), l); }
+        else if ((m = d.match(/(?:start\s+)?submethod\s*:?\s*([^<>*=]+)/i))) { const n = m[1].trim().replace(/^(start|begin)\s*:?\s*/i, ''); subStack.push(n); useLabel(n, l); }
+        else if (/^group start/i.test(d)) groupNext = true;
+        else if (groupNext && /[a-z]{3}/i.test(cleanHeading(d))) { groupNext = false; banner = cleanHeading(d); useLabel(banner, l); }
+        else if (/([*=#>]{4,}|-{6,})/.test(d)) {
+          const t = cleanHeading(d);
+          if (/[a-z]{3}/i.test(t) && t.length <= 90 && !HELPER_RX.test(t)) { banner = t; useLabel(subStack.length ? subStack[subStack.length - 1] + ' > ' + t : t, l); }
+        }
+      }
+    }
+    // ---- pipetting rows (one per channel) ----
+    if (!/^(Microlab STAR|ML_STAR|Microlab Nimbus|ML_NIMBUS|Vantage)/i.test(l.source)) continue;
+    const am = l.step.match(/(Aspirate|Dispense|Tip Pick Up|Tip Eject)/i);
+    if (!am || l.status === 'start' || l.status === 'progress') continue;
+    const action = /aspirate/i.test(am[1]) ? 'Aspirate' : /dispense/i.test(am[1]) ? 'Dispense' : /pick/i.test(am[1]) ? 'Tip pick up' : 'Tip eject';
+    const head = /96|384/.test(l.step) ? (l.step.match(/CO-RE \d+ Head/i) || ['Head'])[0] : (l.step.match(/^\S+ Channel/i) || ['Channel'])[0];
+    const stepErr = /error/.test(l.status);
+    // recovery text: progress lines between start and end of this step, plus this line
+    const startL = l.pair !== null ? lines[l.pair] : null;
+    let recText = '';
+    for (let i = (startL ? startL.id : l.id); i <= l.id; i++) { const x = lines[i]; if (/recover|error handling|handled|selected|walk ?away|automatic/i.test(x.detail)) recText += ' ' + x.detail; }
+    for (let i = l.id + 1; i < Math.min(lines.length, l.id + 6); i++) { const x = lines[i]; if (x.source === l.source && /recover|error handling/i.test(x.detail)) recText += ' ' + x.detail; }
+    const recWord = (recText.match(RECOVERY_RX) || [])[1] || '';
+    const recovery = recWord ? recWord[0].toUpperCase() + recWord.slice(1).toLowerCase() + (/walk ?away|automatic|auto\b|default/i.test(recText) ? ' (automatic)' : '') : '';
+    // head line for CO-RE 96 / 384: "> CO-RE 96 Head: Labware, 70 uL > channel 89: A1 ..."
+    let headLab = '', headVol = '';
+    const hm = l.detail.match(/>\s*CO-RE \d+ Head\s*:\s*([^,>]+)(?:,\s*([\d.]+\s*[uµm]?l))?/i);
+    if (hm) { headLab = hm[1].trim(); headVol = hm[2] || ''; }
+    const parts = l.detail.split(/>\s*channel\s+(\d+)\s*:/i);
+    const chans = [];
+    for (let i = 1; i < parts.length; i += 2) chans.push({ ch: +parts[i], text: parts[i + 1] || '' });
+    const sec = getSec(l);
+    const volOf = t => { const m = t.match(/([\d.]+)\s*(uL|µl|ul|ml)\b/i); return m ? m[1] + ' ' + m[2].replace(/ul|µl/i, 'uL').replace(/^ml$/i, 'mL') : ''; };
+    const push = (ch, lab, pos, vol, txt) => {
+      const errM = txt.match(/(error[^>]*|no liquid[^>]*|not found[^>]*|clot[^>]*|insufficient[^>]*|fail[^>]*)/i);
+      const err = !!errM || (stepErr && !chans.some(c => /error|fail|not found|clot|insufficient|no liquid/i.test(c.text)));
+      const r = { id: l.id, t: l.t, time: l.time, sec: sec.idx, secName: sec.name, action, head, ch, lab, pos, vol, err, errText: errM ? errM[1].trim() : (err ? (l.detail.replace(/>\s*channel[^>]*/gi, '').trim().slice(0, 200) || 'step ended with error') : ''), recovery: err ? recovery : '' };
+      rows.push(r); sec.rows++; sec.last = l.t;
+      if (action === 'Aspirate') sec.asp++; else if (action === 'Dispense') sec.dsp++; else sec.tips++;
+      if (vol && (action === 'Aspirate' || action === 'Dispense')) sec.vols.add(vol);
+      if (err) sec.err++;
+    };
+    if (hm) {
+      const wells = chans.map(c => c.text.trim().replace(/,\s*$/, '')).filter(Boolean);
+      push('96 head', headLab, wells.length > 3 ? wells[0] + ' to ' + wells[wells.length - 1] + ' (' + wells.length + ' wells)' : wells.join(', '), headVol, l.detail);
+    } else if (chans.length) {
+      for (const c of chans) {
+        const f = c.text.split(',').map(x => x.trim()).filter(x => x !== '');
+        const vol = volOf(c.text);
+        const fields = f.filter(x => !/^[\d.]+\s*(uL|µl|ul|ml)$/i.test(x) && !/error|fail|not found|clot|no liquid/i.test(x));
+        push(c.ch, fields[0] || '', fields[1] || '', vol, c.text);
+      }
+    } else if (stepErr) push('', '', '', volOf(l.detail), l.detail);
+  }
+  run.pip = rows; run.secs = secs;
+}
+
+/* ===================== operator choices and run details =====================
+   Dialogs   = steps whose name has dialog / user input / prompt / message box / select
+               and that waited at least 0.5 s for the operator (or SYSTEM dialogs).
+   Values    = USER / TRACELEVEL trace lines after a dialog (until the next dialog, max 60 lines)
+               that look like "name: value", "name = value" or "***** name ***** value".
+   Lists     = TraceArray blocks near a dialog, joined by their [index] into one small table.
+   Carriers  = "Load Carrier" instrument steps (carrier name and barcodes).
+   Keywords  = any trace line that contains one of the user's keywords.
+   ============================================================================ */
+const DEFAULT_KW = ['selected', 'sample number', 'number of samples', 'sample size', 'workflow', 'script', 'worklist', 'run settings'];
+let kws = (() => { try { const v = JSON.parse(localStorage.getItem('trcKw') || 'null'); if (Array.isArray(v)) return v; } catch (e) {} return [...DEFAULT_KW]; })();
+const DLG_RX = /dialog|user ?input|prompt|message ?box|messagedialog|select|file open|edit sequence|tip ?edit|confirm|question/i;
+const DLG_SKIP_RX = /^_|define|translate|reformat|groupdata|checkbind|retrieve|cleanup|initial|getvalue|setvalue|^init$/i;
+const VAL_SKIP_RX = /StrTokenize|LibraryName|^SELECT |HSLExtensionsFramework|Controller Version|^C:\\|Written By|Revision history/i;
+function looksLikeValue(d) {
+  const t = d.trim(); if (!t || t.length > 300 || VAL_SKIP_RX.test(t)) return false;
+  if (/[*=]{4,}\s*[^*=\s][^*=]*[*=]{4,}\s*\S/.test(t)) return true;          // ***** Sample Number *****48
+  if (/^[^:=]{2,80}(:|=)\s*\S/.test(t) && /[a-z]{3}/i.test(t)) return true;     // name: value  /  name = value
+  return false;
+}
+function niceValue(d) {
+  const t = d.trim();
+  let m = t.match(/^[*=\s]*([^*=]+?)[*=]{3,}\s*(.+)$/); if (m) return [m[1].trim(), m[2].trim()];
+  m = t.match(/^([^:=]{1,80}?)\s*[:=]\s*(.+)$/); if (m) return [m[1].trim(), m[2].trim()];
+  return ['', t];
+}
+function buildChoices(run) {
+  const L = run.lines; const dialogs = [];
+  for (const l of L) {
+    if (l.status !== 'start' || l.dur === null) continue;
+    const name = l.step + ' ' + (l.source === 'SYSTEM' ? '' : l.source);
+    if (!DLG_RX.test(l.step) || DLG_SKIP_RX.test(l.step)) continue;
+    if (l.source !== 'SYSTEM' && l.dur < 500) continue;
+    const end = L[l.pair];
+    const title = ((l.detail.match(/<([^>]*)>/) || [])[1] || '').trim();
+    const answer = ((end.detail.match(/closed with:?\s*<?([^>]*)>?/i) || [])[1] || '').trim();
+    dialogs.push({ id: l.id, endId: end.id, t: l.t, title: title || l.step, src: l.source, step: l.step, waited: l.dur, answer, text: l.detail.replace(/<[^>]*>,?/, '').trim(), err: end.level === 'err' });
+  }
+  // nested dialogs (a controller dialog that contains a SYSTEM dialog): keep both, but sort by time
+  dialogs.sort((a, b) => a.t - b.t);
+  // values and lists after each dialog
+  dialogs.forEach((d, i) => {
+    const stop = i + 1 < dialogs.length ? dialogs[i + 1].id : L.length;
+    d.values = []; d.lists = [];
+    let n = 0; let arr = null;
+    const tEnd = L[d.endId].t + 30000;
+    for (let k = d.endId + 1; k < stop && n < 60; k++) {
+      const x = L[k];
+      if (x.t > tEnd) break;
+      if (isInstrument(x) && !/Load Carrier|Unload Carrier|Initialize|Move Auto Load|Firmware Command|Start method|Communication/i.test(x.step)) break;
+      if (/^TraceArray|^Release_TraceArray/i.test(x.step) || (x.source === 'TRACELEVEL' && /TraceArray/i.test(x.step))) {
+        if (x.status === 'start') arr = { id: x.id, rows: [] };
+        else if (x.status === 'progress' && arr) { const m = x.detail.match(/^\s*([^\[]*?)\s*\[(\d+)\]\s*:?\s*(.*)$/); if (m) arr.rows.push([m[1].trim(), +m[2], m[3].trim()]); }
+        else if (arr) { if (arr.rows.length) d.lists.push(arr); arr = null; }
+        continue;
+      }
+      if (!isTraceLine(x)) continue;
+      n++;
+      if (looksLikeValue(x.detail)) { const [k2, v] = niceValue(x.detail); if (!/^[*=\-_\s]*$/.test(v)) d.values.push({ id: x.id, key: k2, val: v }); }
+    }
+  });
+  // lists also BEFORE a dialog (dialog inputs, e.g. the processes offered)
+  dialogs.forEach(d => {
+    let arr = null;
+    for (let k = Math.max(0, d.id - 80); k < d.endId; k++) {
+      const x = L[k];
+      if (!/TraceArray/i.test(x.step)) continue;
+      if (x.status === 'start') arr = { id: x.id, rows: [] };
+      else if (x.status === 'progress' && arr) { const m = x.detail.match(/^\s*([^\[]*?)\s*\[(\d+)\]\s*:?\s*(.*)$/); if (m) arr.rows.push([m[1].trim(), +m[2], m[3].trim()]); }
+      else if (arr) { if (arr.rows.length && !d.lists.some(a => a.id === arr.id)) d.lists.unshift(arr); arr = null; }
+    }
+  });
+  dialogs.forEach(d => {
+    const merged = [];
+    for (const a of d.lists) {
+      const keyOf = x => [...new Set(x.rows.map(r => r[1]))].sort((p, q) => p - q).join(',');
+      const last = merged[merged.length - 1];
+      if (last && keyOf(last) === keyOf(a)) last.rows.push(...a.rows); else merged.push({ id: a.id, rows: [...a.rows] });
+    }
+    d.lists = merged;
+  });
+  // loaded carriers
+  const carriers = L.filter(l => isInstrument(l) && /Load Carrier/i.test(l.step) && l.status !== 'start' && l.status !== 'progress').map(l => {
+    const segs = l.detail.split('>').map(s => s.trim()).filter(Boolean);
+    return { id: l.id, t: l.t, carrier: (segs[0] || '').replace(/:$/, ''), info: segs.slice(1).join(' | '), err: l.level === 'err' };
+  });
+  run.choices = { dialogs, carriers };
+}
+function keywordLines(run) {
+  const ks = kws.map(k => k.toLowerCase()).filter(Boolean); if (!ks.length) return [];
+  return run.lines.filter(l => isTraceLine(l) && l.detail && !VAL_SKIP_RX.test(l.detail) && ks.some(k => l.detail.toLowerCase().includes(k))).slice(0, 400);
+}
+// Joins the arrays of one TraceArray block by index: [name1, name2, ...] columns, one row per index.
+function listTable(arr) {
+  const names = [...new Set(arr.rows.map(r => r[0]))].filter(n => arr.rows.some(r => r[0] === n && r[2] !== ''));
+  if (!names.length) return '';
+  const idx = [...new Set(arr.rows.map(r => r[1]))].sort((a, b) => a - b);
+  const cell = (n, i) => { const r = arr.rows.find(x => x[0] === n && x[1] === i); return r ? r[2] : ''; };
+  return `<table style="margin:4px 0 8px"><thead><tr><th>#</th>${names.map(n => `<th>${esc(n || 'value')}</th>`).join('')}</tr></thead><tbody>${idx.map(i => `<tr class="click" data-id="${arr.id}"><td>${i}</td>${names.map(n => { const v = cell(n, i); return `<td>${esc(v)}</td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
+}
+function renderChoices() {
+  const r = R(); if (!r.choices) buildChoices(r);
+  const show = {}; document.querySelectorAll('#chShow input[data-part]').forEach(c => show[c.dataset.part] = c.checked);
+  const { dialogs, carriers } = r.choices;
+  let h = '';
+  if (show.dlg || show.val || show.arr) {
+    if (!dialogs.length) h += '<div class="note" style="padding:6px 0">No operator dialogs found in this run.</div>';
+    else {
+      h += `<div class="tablewrap" style="max-height:520px"><table><thead><tr><th>#</th><th>Time</th><th>Dialog</th><th>Answer</th><th>Operator took</th><th>Details</th></tr></thead><tbody>`;
+      dialogs.forEach((d, i) => {
+        if (show.dlg) h += `<tr class="click ${d.err ? 'err' : ''}" data-id="${d.id}" style="background:#FBFBFC"><td>${i + 1}</td><td class="mono">${fT(d.t)}</td><td><b>${esc(d.title)}</b>${d.src !== 'SYSTEM' ? `<div class="note" style="margin:0">${esc(d.src)} : ${esc(d.step)}</div>` : ''}</td><td>${esc(d.answer || (d.err ? 'error' : ''))}</td><td>${fDur(d.waited)}</td><td>${esc(d.text.slice(0, 160))}</td></tr>`;
+        const sub = [];
+        if (show.val && d.values.length) sub.push(`<table style="margin:2px 0 6px"><tbody>${d.values.map(v => `<tr class="click" data-id="${v.id}"><td style="width:40%;color:${C.muted}">${esc(v.key)}</td><td><b>${esc(v.val)}</b></td></tr>`).join('')}</tbody></table>`);
+        if (show.arr && d.lists.length) sub.push(d.lists.map(listTable).join(''));
+        if (sub.length) h += `<tr><td></td><td colspan="5" style="padding:2px 8px 8px 24px">${show.dlg ? '' : `<div class="note" style="margin:6px 0 2px">After: <b>${esc(d.title)}</b> (${fT(d.t)})</div>`}${sub.join('')}</td></tr>`;
+      });
+      h += '</tbody></table></div>';
+    }
+  }
+  if (show.load) {
+    h += `<h3 style="font-size:13px;margin:14px 0 4px">Loaded carriers (${carriers.length})</h3>`;
+    h += carriers.length ? `<div class="tablewrap" style="max-height:260px"><table><thead><tr><th>Time</th><th>Carrier</th><th>Details (barcodes, positions)</th></tr></thead><tbody>${carriers.map(c => `<tr class="click ${c.err ? 'err' : ''}" data-id="${c.id}"><td class="mono">${fT(c.t)}</td><td>${esc(c.carrier)}</td><td>${esc(c.info.slice(0, 300))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="note">No carrier loading found.</div>';
+  }
+  if (show.kw) {
+    const kl = keywordLines(r);
+    h += `<h3 style="font-size:13px;margin:14px 0 4px">Lines with my keywords (${kl.length}${kl.length === 400 ? '+' : ''})</h3>`;
+    h += kl.length ? `<div class="tablewrap" style="max-height:300px"><table><thead><tr><th>Time</th><th>Line</th></tr></thead><tbody>${kl.map(l => `<tr class="click" data-id="${l.id}"><td class="mono">${l.time}</td><td>${esc(l.detail.slice(0, 300))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="note">No lines with your keywords. Add keywords above.</div>';
+  }
+  const box = document.getElementById('choices'); box.innerHTML = h || '<div class="note">Tick at least one part above.</div>';
+  box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openLine(+tr.dataset.id));
+  document.getElementById('kwList').innerHTML = kws.map((k, i) => `<span>${esc(k)}<button type="button" data-i="${i}" title="Remove">&times;</button></span>`).join('');
+  document.querySelectorAll('#kwList button').forEach(b => b.onclick = () => { kws.splice(+b.dataset.i, 1); saveKw(); renderChoices(); });
+}
+function saveKw() { try { localStorage.setItem('trcKw', JSON.stringify(kws)); } catch (e) {} }
+document.querySelectorAll('#chShow input[data-part]').forEach(c => {
+  try { const v = localStorage.getItem('trcPart_' + c.dataset.part); if (v !== null) c.checked = v === '1'; } catch (e) {}
+  c.addEventListener('change', () => { try { localStorage.setItem('trcPart_' + c.dataset.part, c.checked ? '1' : '0'); } catch (e) {} if (RUNS.length) renderChoices(); });
+});
+document.getElementById('kwAdd').onclick = () => { const v = document.getElementById('kwNew').value.trim(); if (v && !kws.includes(v)) { kws.push(v); saveKw(); if (RUNS.length) renderChoices(); } document.getElementById('kwNew').value = ''; };
+document.getElementById('kwNew').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('kwAdd').click(); });
+document.getElementById('kwReset').onclick = () => { kws = [...DEFAULT_KW]; saveKw(); if (RUNS.length) renderChoices(); };
+
+/* ===================== helpers ===================== */
+const pad = n => String(n).padStart(2, '0');
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fDT = t => { const d = new Date(t); return pad(d.getDate()) + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+const fT = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+function fDur(ms) {
+  if (ms === null || ms === undefined) return '';
+  if (ms < 1000) return ms + ' ms';
+  const s = ms / 1000; if (s < 60) return s.toFixed(s < 10 ? 2 : 1) + ' s';
+  const m = Math.floor(s / 60), r = Math.round(s % 60); if (m < 60) return m + ' min ' + pad(r) + ' s';
+  return Math.floor(m / 60) + ' h ' + pad(m % 60) + ' min';
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const R = () => RUNS[cur];
+const isInstrument = l => /^(Microlab STAR|ML_STAR|Microlab Nimbus|Vantage|ML_NIMBUS)/i.test(l.source);
+const isDialog = l => /dialog|messagebox|user input|userinput|wait for|timer/i.test(l.step) || /dialog/i.test(l.source);
+function loadNoise() { try { const v = JSON.parse(localStorage.getItem('trcNoise') || 'null'); if (Array.isArray(v)) return v; } catch (e) {} return [...DEFAULT_NOISE]; }
+function saveNoise() { try { localStorage.setItem('trcNoise', JSON.stringify(noise)); } catch (e) {} }
+const isNoise = l => l.level !== 'err' && noise.some(n => n && (l.source + ' : ' + l.step).toLowerCase().includes(n.toLowerCase()));
+
+/* ===================== page ===================== */
+function showApp() {
+  const has = RUNS.length > 0;
+  drop.classList.toggle('hidden', has);
+  document.getElementById('app').classList.toggle('hidden', !has);
+  document.getElementById('addMore').classList.toggle('hidden', !has);
+  document.getElementById('clearAll').classList.toggle('hidden', !has);
+  if (!has) return;
+  cur = Math.min(cur, RUNS.length - 1);
+  view = null; shown = 400; selId = null;
+  renderRuns(); renderTiles(); applyTl(); renderChoices(); renderProblems(); renderTimes(); pSecSel = ''; const mkv = document.getElementById('marker').value.trim(); if (mkv) RUNS.forEach(r => buildPipetting(r, mkv)); renderPip(); buildFilters(); renderNoise(); renderLog(); document.getElementById('detail').innerHTML = '';
+}
+
+// --- table of loaded runs ---
+function renderRuns() {
+  const rows = RUNS.map((r, i) => {
+    const col = r.resultLevel === 'bad' ? C.red : r.resultLevel === 'warn' ? C.amber : C.teal;
+    return `<tr class="click ${i === cur ? 'sel' : ''}" data-run="${i}"><td><span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${col};margin-right:6px"></span>${esc(r.method)}</td><td>${fDT(r.runStart)}</td><td>${fDur(r.t1 - r.runStart)}</td><td style="color:${col};font-weight:600">${esc(r.result)}</td><td>${r.errs.length}</td><td>${r.warns.length}</td><td>${r.lines.length.toLocaleString()}</td><td class="mono" style="color:var(--muted)">${esc(r.name)}</td></tr>`;
+  }).join('');
+  const t = document.getElementById('runsTable');
+  t.innerHTML = `<thead><tr><th>Method</th><th>Started</th><th>Run time</th><th>Result</th><th>Errors</th><th>Warnings</th><th>Lines</th><th>File</th></tr></thead><tbody>${rows}</tbody>`;
+  t.querySelectorAll('tr[data-run]').forEach(tr => tr.onclick = () => { cur = +tr.dataset.run; showApp(); });
+}
+
+// --- summary tiles ---
+function renderTiles() {
+  const r = R();
+  const lastStep = [...r.lines].reverse().find(l => !/File checksum|End method|Clean up|End method command/i.test(l.step) && l.source !== 'SYSTEM');
+  const t = [
+    ['Method', esc(r.method), esc(r.methodPath), ''],
+    ['Result', esc(r.result), r.firstErr ? 'first error at ' + fT(r.firstErr.t) : '', r.resultLevel],
+    ['Started', fDT(r.runStart), 'VENUS ' + esc(r.venus || 'n/a'), ''],
+    ['Run time', fDur(r.t1 - r.runStart), 'ended ' + fT(r.t1), ''],
+    ['Errors', r.errs.length, r.errs.length ? esc(r.errs[0].source + ' : ' + r.errs[0].step) : 'none', r.errs.length ? 'bad' : 'good'],
+    ['Warnings', r.warns.length, 'text mentions error, failed, ...', r.warns.length ? 'warn' : ''],
+    ['Longest pause', fDur(r.gap.ms), r.gap.at ? 'after ' + fT(r.gap.at.t) + ' ' + esc(r.gap.at.step) : '', r.gap.ms > 600000 ? 'warn' : ''],
+    ['User', esc(r.user || 'n/a'), r.simulation ? 'Simulation mode ON' : '', ''],
+  ];
+  document.getElementById('tiles').innerHTML = t.map(([k, v, n, c]) => `<div class="tile ${c}"><div class="k">${k}</div><div class="v" style="${String(v).length > 28 ? 'font-size:15px' : ''}">${v}</div><div class="n">${n}</div></div>`).join('');
+}
+
+/* ===================== timeline ===================== */
+// Lanes: errors/warnings, instrument steps, dialogs (waiting for the user), other steps longer than 1 s, log activity.
+function renderTimeline() {
+  const r = R(); const [t0, t1] = view || [r.t0, r.t1];
+  const span = Math.max(1, t1 - t0);
+  const W = 1200, left = 170, right = 12, top = 8, laneH = 40;
+  const lanes = [['prob','Errors and warnings'],['inst','Instrument steps'],['dlg','Dialogs (waiting)'],['oth','Other steps over 1 s'],['act','Log activity']];
+  const H = top + lanes.length * laneH + 28;
+  const x = t => left + (t - t0) / span * (W - left - right);
+  const y = k => top + lanes.findIndex(l => l[0] === k) * laneH + laneH / 2;
+  const inV = (a, b) => b >= t0 && a <= t1;
+  let s = `<svg id="tlsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Run timeline" style="cursor:crosshair">`;
+  // time grid
+  const ticks = makeTicks(t0, t1);
+  for (const t of ticks) { const xx = x(t); s += `<line x1="${xx}" x2="${xx}" y1="${top}" y2="${top + lanes.length * laneH}" stroke="${C.line}"/><text x="${xx}" y="${H - 8}" font-size="11" fill="${C.muted}" text-anchor="middle">${tickLabel(t, ticks.step)}</text>`; }
+  s += `<line x1="${left}" x2="${W - right}" y1="${top + lanes.length * laneH}" y2="${top + lanes.length * laneH}" stroke="${C.axis}"/>`;
+  lanes.forEach(([k, n]) => s += `<text x="${left - 10}" y="${y(k) + 4}" font-size="12" fill="${C.ink}" text-anchor="end">${n}</text>`);
+  const bar = (l, k, col, h) => {
+    const a = l.t, b = l.t + (l.dur || 0); if (!inV(a, b)) return '';
+    const xa = Math.max(left, x(a)), xb = Math.min(W - right, x(b));
+    return `<rect x="${xa}" y="${y(k) - h / 2}" width="${Math.max(1.5, xb - xa)}" height="${h}" rx="1.5" fill="${col}" data-id="${l.id}" data-tip="${esc(tipOf(l))}"/>`;
+  };
+  // instrument, dialog and other steps (drawn from their "start" line)
+  for (const l of r.lines) {
+    if (l.status !== 'start' || l.dur === null) continue;
+    if (isInstrument(l)) s += bar(l, 'inst', l.endErr ? C.red : C.blue, 22);
+    else if (isDialog(l)) s += bar(l, 'dlg', l.endErr ? C.red : C.teal, 22);
+    else if (l.dur >= 1000 && l.source !== 'SYSTEM') s += bar(l, 'oth', l.endErr ? C.red : C.gray, 16);
+  }
+  // errors and warnings as markers
+  for (const l of r.warns) if (l.t >= t0 && l.t <= t1) { const xx = x(l.t); s += `<path d="M${xx - 5},${y('prob') + 9} L${xx + 5},${y('prob') + 9} L${xx},${y('prob') - 3} Z" fill="${C.amber}" stroke="#fff" data-id="${l.id}" data-tip="${esc(tipOf(l))}"/>`; }
+  for (const l of r.errs) if (l.t >= t0 && l.t <= t1) { const xx = x(l.t); s += `<rect x="${xx - 2}" y="${y('prob') - 13}" width="4" height="26" fill="${C.red}" data-id="${l.id}" data-tip="${esc(tipOf(l))}"/><circle cx="${xx}" cy="${y('prob') - 13}" r="5" fill="${C.red}" stroke="#fff" data-id="${l.id}" data-tip="${esc(tipOf(l))}"/>`; }
+  // log activity: lines per time bucket (shows busy and quiet periods)
+  const nb = 200, counts = new Array(nb).fill(0);
+  for (const l of r.lines) if (l.t >= t0 && l.t <= t1) counts[Math.min(nb - 1, Math.floor((l.t - t0) / span * nb))]++;
+  const mx = Math.max(1, ...counts), bw = (W - left - right) / nb;
+  counts.forEach((c, i) => { if (c) { const h = Math.max(1.5, c / mx * (laneH - 10)); s += `<rect x="${left + i * bw}" y="${y('act') + (laneH - 10) / 2 - h}" width="${Math.max(1, bw - 0.5)}" height="${h}" fill="${C.gray}" data-tip="${esc('<b>' + c + ' lines</b>' + fT(t0 + i / nb * span) + ' to ' + fT(t0 + (i + 1) / nb * span))}"/>`; } });
+  s += `<rect id="selbox" x="0" y="${top}" width="0" height="${lanes.length * laneH}" fill="${C.blue}" opacity="0.15" class="hidden"/>`;
+  s += '</svg>';
+  const box = document.getElementById('timeline'); box.innerHTML = s;
+  document.getElementById('legend').innerHTML = `<span><i class="sw" style="background:${C.red}"></i>Error</span><span><svg width="12" height="10" viewBox="0 0 12 10" style="width:12px"><path d="M0,10 L12,10 L6,0 Z" fill="${C.amber}"/></svg>Warning</span><span><i class="sw" style="background:${C.blue}"></i>Instrument step (Microlab STAR)</span><span><i class="sw" style="background:${C.teal}"></i>Dialog, waiting for the user</span><span><i class="sw" style="background:${C.gray}"></i>Other step longer than 1 s / number of log lines</span><span style="color:${C.muted}">Shown: ${fDT(t0)} to ${fT(t1)} (${fDur(t1 - t0)})</span>`;
+  // drag to zoom, click to open a line
+  const svg = document.getElementById('tlsvg'), sel = document.getElementById('selbox');
+  const toT = ev => { const p = svg.getBoundingClientRect(); const px = (ev.clientX - p.left) / p.width * W; return t0 + (Math.min(Math.max(px, left), W - right) - left) / (W - left - right) * span; };
+  let dragA = null, dragX = null;
+  svg.onmousedown = ev => { dragA = toT(ev); dragX = ev.clientX; ev.preventDefault(); };
+  svg.onmousemove = ev => { if (dragA === null) return; const b = toT(ev); sel.classList.remove('hidden'); sel.setAttribute('x', x(Math.min(dragA, b))); sel.setAttribute('width', Math.abs(x(b) - x(dragA))); };
+  svg.onmouseup = ev => {
+    const b = toT(ev); const moved = Math.abs(ev.clientX - dragX) > 4; const a = dragA; dragA = null;
+    if (moved && Math.abs(b - a) > 50) { view = [Math.min(a, b), Math.max(a, b)]; renderTimeline(); }
+    else { sel.classList.add('hidden'); const id = ev.target.getAttribute('data-id'); if (id !== null) openLine(+id); }
+  };
+  svg.onmouseleave = () => { if (dragA !== null) { dragA = null; sel.classList.add('hidden'); } };
+}
+['showErr','showWarn'].forEach(id => document.getElementById(id).addEventListener('change', () => { try { localStorage.setItem('trc_' + id, document.getElementById(id).checked ? '1' : '0'); } catch (e) {} renderProblems(); }));
+['showErr','showWarn'].forEach(id => { try { const v = localStorage.getItem('trc_' + id); if (v !== null) document.getElementById(id).checked = v === '1'; } catch (e) {} });
+let tlOpen = false;
+try { tlOpen = localStorage.getItem('trcTimeline') === '1'; } catch (e) {}
+function applyTl() {
+  document.getElementById('tlBody').classList.toggle('hidden', !tlOpen);
+  document.getElementById('zoomOut').classList.toggle('hidden', !tlOpen);
+  document.getElementById('zoomReset').classList.toggle('hidden', !tlOpen);
+  document.getElementById('tlToggle').textContent = tlOpen ? 'Hide timeline' : 'Show timeline';
+  document.getElementById('tlDesc').textContent = tlOpen ? 'Drag across the timeline to zoom in. Move the mouse over a mark for details, click it to open the line in the log.' : 'Hidden. Click "Show timeline" to see it.';
+  if (tlOpen && RUNS.length) renderTimeline();
+}
+document.getElementById('tlToggle').onclick = () => { tlOpen = !tlOpen; try { localStorage.setItem('trcTimeline', tlOpen ? '1' : '0'); } catch (e) {} applyTl(); };
+document.getElementById('zoomReset').onclick = () => { view = null; renderTimeline(); };
+document.getElementById('zoomOut').onclick = () => { if (!view) return; const r = R(); const c = (view[0] + view[1]) / 2, h = (view[1] - view[0]) * 1.5; view = [Math.max(r.t0, c - h), Math.min(r.t1, c + h)]; if (view[0] <= r.t0 && view[1] >= r.t1) view = null; renderTimeline(); };
+function tipOf(l) {
+  const lvl = l.level === 'err' ? '<span style="color:#C62828">ERROR</span> ' : l.level === 'warn' ? '<span style="color:#B26A00">WARNING</span> ' : '';
+  return `<b>${lvl}${esc(l.source)} : ${esc(l.step)}</b>${fT(l.t)}${l.dur !== null ? ' &nbsp;|&nbsp; takes ' + fDur(l.dur) : ''}<br>status: ${esc(l.status || '-')}${l.detail ? '<br>' + esc(l.detail.slice(0, 300)) : ''}`;
+}
+function makeTicks(t0, t1) {
+  const span = t1 - t0, S = 1000, M = 60e3, Hh = 3600e3;
+  const steps = [S, 2*S, 5*S, 10*S, 15*S, 30*S, M, 2*M, 5*M, 10*M, 15*M, 30*M, Hh, 2*Hh, 3*Hh, 6*Hh, 12*Hh, 24*Hh];
+  const step = steps.find(st => span / st <= 12) || 48 * Hh;
+  const d = new Date(t0); const off = d.getTimezoneOffset() * 60e3;
+  let t = Math.ceil((t0 - off) / step) * step + off; if (step >= 24 * Hh) { const z = new Date(t0); z.setHours(0,0,0,0); t = z.getTime() + 24*Hh; }
+  const out = []; for (; t <= t1; t += step) out.push(t); out.step = step; return out;
+}
+function tickLabel(t, step) { const d = new Date(t); return step < 60e3 ? fT(t) : pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+
+/* ===================== errors and warnings ===================== */
+function renderProblems() {
+  const r = R();
+  const se = document.getElementById('showErr').checked, sw = document.getElementById('showWarn').checked;
+  document.getElementById('showErrTxt').textContent = 'Errors (' + r.errs.length + ')';
+  document.getElementById('showWarnTxt').textContent = 'Warnings (' + r.warns.length + ')';
+  const list = r.lines.filter(l => (l.level === 'err' && se) || (l.level === 'warn' && sw));
+  const box = document.getElementById('problems');
+  if (!list.length) { box.innerHTML = `<div class="note" style="padding:10px">${r.errs.length + r.warns.length ? 'Nothing to show. Tick Errors or Warnings above.' : 'No errors or warnings in this run.'}</div>`; return; }
+  box.innerHTML = `<table><thead><tr><th>Time</th><th>Type</th><th>Source : step</th><th>Details</th></tr></thead><tbody>${list.map(l => `<tr class="click ${l.level}" data-id="${l.id}"><td class="mono">${l.time}</td><td><span class="pill ${l.level}">${l.level === 'err' ? 'Error' : 'Warning'}</span></td><td>${esc(l.source)} : ${esc(l.step)}</td><td>${esc(l.detail.slice(0, 220))}</td></tr>`).join('')}</tbody></table>`;
+  box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openLine(+tr.dataset.id));
+}
+
+/* ===================== time per step ===================== */
+function renderTimes() {
+  const tabs = [['instrument','Instrument steps'],['dialog','Dialogs'],['all','All steps'],['slow','Slowest single steps']];
+  const tb = document.getElementById('timeTabs'); tb.innerHTML = '';
+  tabs.forEach(([k, n]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = n; if (k === timeTab) b.classList.add('on'); b.onclick = () => { timeTab = k; renderTimes(); }; tb.appendChild(b); });
+  const r = R(); const starts = r.lines.filter(l => l.status === 'start' && l.dur !== null && l.source !== 'SYSTEM');
+  const box = document.getElementById('steptimes');
+  if (timeTab === 'slow') {
+    const top = [...starts].sort((a, b) => b.dur - a.dur).slice(0, 40);
+    box.innerHTML = `<table><thead><tr><th>Start</th><th>Source : step</th><th>Took</th></tr></thead><tbody>${top.map(l => `<tr class="click ${l.endErr ? 'err' : ''}" data-id="${l.id}"><td class="mono">${l.time}</td><td>${esc(l.source)} : ${esc(l.step)}</td><td>${fDur(l.dur)}</td></tr>`).join('')}</tbody></table>`;
+  } else {
+    const pick = timeTab === 'instrument' ? starts.filter(isInstrument) : timeTab === 'dialog' ? starts.filter(isDialog) : starts;
+    const g = new Map();
+    for (const l of pick) { const k = l.source + ' : ' + l.step; const o = g.get(k) || { k, n: 0, sum: 0, max: 0, err: 0, maxId: l.id }; o.n++; o.sum += l.dur; if (l.dur > o.max) { o.max = l.dur; o.maxId = l.id; } if (l.endErr) o.err++; g.set(k, o); }
+    const rows = [...g.values()].sort((a, b) => b.sum - a.sum); const top = rows.length ? rows[0].sum : 1;
+    box.innerHTML = rows.length ? `<table><thead><tr><th>Step</th><th>Times</th><th>Total time</th><th>Average</th><th>Longest</th><th>Errors</th></tr></thead><tbody>${rows.map(o => `<tr class="click ${o.err ? 'err' : ''}" data-id="${o.maxId}"><td>${esc(o.k)}</td><td>${o.n}</td><td><div class="barcell"><i style="width:${Math.max(2, o.sum / top * 80)}px"></i>${fDur(o.sum)}</div></td><td>${fDur(Math.round(o.sum / o.n))}</td><td>${fDur(o.max)}</td><td>${o.err || ''}</td></tr>`).join('')}</tbody></table>` : '<div class="note" style="padding:10px">Nothing found.</div>';
+  }
+  box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openLine(+tr.dataset.id));
+}
+
+/* ===================== method steps and pipetting: tables ===================== */
+let pSecSel = '';
+function renderPip() {
+  const r = R();
+  const card = document.getElementById('pipCard');
+  // method step summary
+  const secs = r.secs.filter(x => x.rows);
+  const sb = document.getElementById('sections');
+  sb.innerHTML = secs.length ? `<table><thead><tr><th>#</th><th>Method step</th><th>Started</th><th>Took</th><th>Aspirations</th><th>Dispenses</th><th>Volumes</th><th>Tips</th><th>Result</th></tr></thead><tbody>${secs.map((x, i) => `<tr class="click ${x.err ? 'err' : ''} ${String(x.idx) === pSecSel ? 'sel' : ''}" data-sec="${x.idx}"><td>${i + 1}</td><td>${esc(x.name)}</td><td class="mono">${fT(x.first)}</td><td>${fDur(x.last - x.first)}</td><td>${x.asp}</td><td>${x.dsp}</td><td>${esc([...x.vols].slice(0, 6).join(', '))}${x.vols.size > 6 ? ' ...' : ''}</td><td>${x.tips}</td><td>${x.err ? `<span class="pill err">${x.err} error${x.err > 1 ? 's' : ''}</span>` : '<span class="pill complete">OK</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="note" style="padding:10px">No pipetting steps found in this run.</div>';
+  sb.querySelectorAll('tr[data-sec]').forEach(tr => tr.onclick = () => { pSecSel = pSecSel === tr.dataset.sec ? '' : tr.dataset.sec; document.getElementById('pSec').value = pSecSel; renderPip(); });
+  // filter list
+  const ps = document.getElementById('pSec');
+  ps.innerHTML = '<option value="">All method steps</option>' + secs.map((x, i) => `<option value="${x.idx}">${i + 1}. ${esc(x.name.slice(0, 70))}</option>`).join('');
+  ps.value = pSecSel;
+  // pipetting rows
+  const rows = pipFiltered();
+  document.getElementById('pCount').textContent = `${rows.length.toLocaleString()} of ${r.pip.length.toLocaleString()} pipetting rows` + (r.pip.some(x => x.err) ? `, ${r.pip.filter(x => x.err).length} with error` : ', no errors');
+  const vis = rows.slice(0, 1500);
+  document.getElementById('pip').innerHTML = rows.length ? `<table><thead><tr><th>Time</th><th>Method step</th><th>Action</th><th>Channel</th><th>Labware</th><th>Position</th><th>Volume</th><th>Result</th><th>Error</th><th>Recovery</th></tr></thead><tbody>${vis.map(x => `<tr class="click ${x.err ? 'err' : ''}" data-id="${x.id}"><td class="mono">${x.time}</td><td>${esc(x.secName)}</td><td>${x.action}</td><td>${esc(x.ch)}</td><td>${esc(x.lab)}</td><td><b>${esc(x.pos)}</b></td><td>${esc(x.vol)}</td><td>${x.err ? '<span class="pill err">Error</span>' : '<span class="pill complete">OK</span>'}</td><td>${esc(x.errText)}</td><td>${esc(x.recovery)}</td></tr>`).join('')}</tbody></table>${rows.length > vis.length ? `<div class="note" style="padding:6px">Showing the first ${vis.length} rows. Use the filters to narrow down.</div>` : ''}` : '<div class="note" style="padding:10px">No pipetting rows match.</div>';
+  document.querySelectorAll('#pip tr[data-id]').forEach(tr => tr.onclick = () => openLine(+tr.dataset.id));
+}
+function pipFiltered() {
+  const r = R(), act = document.getElementById('pAct').value, res = document.getElementById('pRes').value;
+  const words = document.getElementById('pFind').value.toLowerCase().split(/\s+/).filter(Boolean);
+  return r.pip.filter(x => {
+    if (pSecSel !== '' && String(x.sec) !== pSecSel) return false;
+    if (act === 'tip' ? !/Tip/.test(x.action) : (act && x.action !== act)) return false;
+    if (res === 'ok' && x.err) return false; if (res === 'err' && !x.err) return false;
+    if (words.length) { const h = (x.lab + ' ' + x.pos + ' ' + x.vol + ' ' + x.secName + ' ' + x.errText).toLowerCase(); if (!words.every(w => h.includes(w))) return false; }
+    return true;
+  });
+}
+function pipCsv(sep) {
+  const q = v => sep === ';' ? '"' + String(v ?? '').replace(/"/g, '""') + '"' : String(v ?? '').replace(/[\t\r\n]/g, ' ');
+  return ['Time','Method step','Action','Channel','Labware','Position','Volume','Result','Error','Recovery'].join(sep) + '\r\n' + pipFiltered().map(x => [x.time, x.secName, x.action, x.ch, x.lab, x.pos, x.vol, x.err ? 'Error' : 'OK', x.errText, x.recovery].map(q).join(sep)).join('\r\n');
+}
+document.getElementById('pSec').addEventListener('change', e => { pSecSel = e.target.value; renderPip(); });
+['pAct','pRes','pFind'].forEach(id => document.getElementById(id).addEventListener('input', renderPip));
+document.getElementById('pClear').onclick = () => { pSecSel = ''; document.getElementById('pAct').value = ''; document.getElementById('pRes').value = ''; document.getElementById('pFind').value = ''; renderPip(); };
+document.getElementById('pCopy').onclick = () => copyText(pipCsv('\t'), 'Pipetting table copied. Paste into Excel.');
+document.getElementById('pCsv').onclick = () => { try { const blob = new Blob(['\ufeff' + pipCsv(';')], { type: 'text/csv' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = R().method + '_pipetting.csv'; document.body.appendChild(a); a.click(); a.remove(); } catch (e) { msg('Download blocked here, use Copy table.'); } };
+let markerTimer = null;
+document.getElementById('marker').addEventListener('input', e => { clearTimeout(markerTimer); markerTimer = setTimeout(() => { const v = e.target.value.trim(); try { localStorage.setItem('trcMarker', v); } catch (x) {} RUNS.forEach(r => buildPipetting(r, v)); pSecSel = ''; renderPip(); }, 400); });
+try { document.getElementById('marker').value = localStorage.getItem('trcMarker') || ''; } catch (e) {}
+
+/* ===================== log table ===================== */
+const QUICK = [['all','All lines'],['err','Errors only'],['prob','Errors and warnings'],['inst','Instrument steps'],['dlg','Dialogs'],['user','USER trace'],['sys','SYSTEM']];
+function buildFilters() {
+  const r = R();
+  const q = document.getElementById('quick'); q.innerHTML = '';
+  QUICK.forEach(([k, n]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = n; if (k === quick) b.classList.add('on'); b.onclick = () => { quick = k; shown = 400; buildFilters(); renderLog(); }; q.appendChild(b); });
+  const src = new Map(), stp = new Map();
+  r.lines.forEach(l => { src.set(l.source, (src.get(l.source) || 0) + 1); });
+  const fs = document.getElementById('fSource'), keepS = fs.value;
+  fs.innerHTML = '<option value="">All sources</option>' + [...src.entries()].sort((a, b) => b[1] - a[1]).map(([s, n]) => `<option value="${esc(s)}">${esc(s || '(none)')} (${n})</option>`).join('');
+  if ([...src.keys()].includes(keepS)) fs.value = keepS;
+  r.lines.forEach(l => { if (!fs.value || l.source === fs.value) stp.set(l.step, (stp.get(l.step) || 0) + 1); });
+  const ft = document.getElementById('fStep'), keepT = ft.value;
+  ft.innerHTML = '<option value="">All steps</option>' + [...stp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 400).map(([s, n]) => `<option value="${esc(s)}">${esc(s.length > 60 ? s.slice(0, 60) + '...' : s)} (${n})</option>`).join('');
+  if ([...stp.keys()].includes(keepT)) ft.value = keepT;
+}
+['search','fStatus','hideNoise','merge'].forEach(id => document.getElementById(id).addEventListener('input', () => { shown = 400; renderLog(); }));
+document.getElementById('fSource').addEventListener('change', () => { document.getElementById('fStep').value = ''; buildFilters(); shown = 400; renderLog(); });
+document.getElementById('fStep').addEventListener('change', () => { shown = 400; renderLog(); });
+document.getElementById('clearF').onclick = () => clearFilters();
+function clearFilters(keepNoise) {
+  document.getElementById('search').value = ''; document.getElementById('fSource').value = ''; document.getElementById('fStep').value = ''; document.getElementById('fStatus').value = '';
+  if (!keepNoise) document.getElementById('hideNoise').checked = true;
+  quick = 'all'; shown = 400; buildFilters(); renderLog();
+}
+
+// Returns the lines that pass every filter. "noiseHidden" = how many lines the noise list removed.
+function filtered() {
+  const r = R();
+  const words = document.getElementById('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const src = document.getElementById('fSource').value, stp = document.getElementById('fStep').value, st = document.getElementById('fStatus').value;
+  const hide = document.getElementById('hideNoise').checked;
+  let noiseHidden = 0;
+  const out = r.lines.filter(l => {
+    if (quick === 'err' && l.level !== 'err') return false;
+    if (quick === 'prob' && !l.level) return false;
+    if (quick === 'inst' && !isInstrument(l)) return false;
+    if (quick === 'dlg' && !isDialog(l)) return false;
+    if (quick === 'user' && l.source !== 'USER') return false;
+    if (quick === 'sys' && l.source !== 'SYSTEM') return false;
+    if (src && l.source !== src) return false;
+    if (stp && l.step !== stp) return false;
+    if (st === '__err' ? !/error/.test(l.status) : (st && l.status !== st)) return false;
+    if (words.length) { const h = l.raw.toLowerCase(); if (!words.every(w => h.includes(w))) return false; }
+    if (hide && isNoise(l)) { noiseHidden++; return false; }
+    return true;
+  });
+  return { out, noiseHidden };
+}
+// Joins following lines that are the same apart from numbers into one row with a "x N" count.
+function mergeRows(list) {
+  const res = []; const sig = l => l.source + '|' + l.step + '|' + l.status + '|' + l.detail.replace(/\d+(\.\d+)?/g, '#');
+  for (const l of list) {
+    const last = res[res.length - 1];
+    if (last && !l.level && sig(last.l) === sig(l)) { last.n++; last.lastT = l.t; }
+    else res.push({ l, n: 1, lastT: l.t });
+  }
+  return res;
+}
+function renderLog() {
+  const { out, noiseHidden } = filtered();
+  document.getElementById('hiddenCount').textContent = document.getElementById('hideNoise').checked ? '(' + noiseHidden.toLocaleString() + ' hidden)' : '';
+  const rows = document.getElementById('merge').checked ? mergeRows(out) : out.map(l => ({ l, n: 1, lastT: l.t }));
+  document.getElementById('logCount').textContent = `${out.length.toLocaleString()} of ${R().lines.length.toLocaleString()} lines match` + (rows.length !== out.length ? `, shown as ${rows.length.toLocaleString()} rows after merging repeats` : '');
+  const vis = rows.slice(0, shown);
+  const r = R(); let prevT = null;
+  const body = vis.map(({ l, n, lastT }) => {
+    const gap = prevT === null ? '' : l.t - prevT; prevT = lastT;
+    const pillCls = l.level === 'err' ? 'err' : l.level === 'warn' ? 'warn' : (l.status === 'start' ? 'start' : /^complete/.test(l.status) ? 'complete' : '');
+    return `<tr class="click ${l.level} ${l.id === selId ? 'sel' : ''}" data-id="${l.id}">
+      <td class="mono">${l.time}</td>
+      <td class="mono" style="color:${gap > 60000 ? C.amber : C.muted};text-align:right">${gap === '' ? '' : '+' + fDur(gap)}</td>
+      <td>${esc(l.source)}</td>
+      <td>${esc(l.step)}${n > 1 ? `<span class="x">x ${n}</span>` : ''}</td>
+      <td><span class="pill ${pillCls}">${esc(l.status || '-')}</span></td>
+      <td class="mono" style="text-align:right">${l.dur !== null && l.status === 'start' ? fDur(l.dur) : ''}</td>
+      <td>${esc(l.detail.length > 260 ? l.detail.slice(0, 260) + ' ...' : l.detail)}</td>
+      <td>${l.level === 'err' ? '' : `<button class="hidebtn" data-hide="${esc(l.source + ' : ' + l.step)}" title="Add this source and step to the noise list">Hide this kind</button>`}</td></tr>`;
+  }).join('');
+  const t = document.getElementById('logTable');
+  t.innerHTML = `<thead><tr><th>Time</th><th title="Time since the row above">Gap</th><th>Source</th><th>Step</th><th>Status</th><th title="Time from start to complete">Took</th><th>Details</th><th></th></tr></thead><tbody>${body || '<tr><td colspan="8" class="note">No lines match the filters.</td></tr>'}</tbody>`;
+  t.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = ev => {
+    const h = ev.target.getAttribute('data-hide');
+    if (h) { ev.stopPropagation(); if (!noise.includes(h)) { noise.push(h); saveNoise(); renderNoise(); document.getElementById('hideNoise').checked = true; renderLog(); } return; }
+    showDetail(+tr.dataset.id);
+  });
+  document.getElementById('more').classList.toggle('hidden', rows.length <= shown);
+  document.getElementById('more').textContent = `Show more (${(rows.length - shown).toLocaleString()} left)`;
+}
+document.getElementById('more').onclick = () => { shown += 1000; renderLog(); };
+
+// Opens a line from the timeline, error list or step table: clears filters that would hide it, scrolls to it.
+function openLine(id) {
+  const r = R(); const l = r.lines[id];
+  const { out } = filtered();
+  if (!out.includes(l)) { clearFilters(true); if (isNoise(l)) { document.getElementById('hideNoise').checked = false; renderLog(); } }
+  const rows = document.getElementById('merge').checked ? mergeRows(filtered().out) : filtered().out.map(x => ({ l: x }));
+  const idx = rows.findIndex(x => x.l.id === id || (x.l.id <= id && x.n > 1 && rows[rows.indexOf(x) + 1] && rows[rows.indexOf(x) + 1].l.id > id));
+  if (idx >= shown) { shown = idx + 200; }
+  showDetail(id);
+  const tr = document.querySelector(`#logTable tr[data-id="${id}"]`) || (idx >= 0 ? document.querySelector(`#logTable tr[data-id="${rows[idx].l.id}"]`) : null);
+  if (tr) { tr.scrollIntoView({ block: 'center' }); document.getElementById('logWrap').scrollIntoView({ block: 'start' }); tr.scrollIntoView({ block: 'center' }); }
+}
+// Detail panel: full line plus 8 lines before and after.
+function showDetail(id) {
+  selId = id; renderLog();
+  const r = R(), l = r.lines[id];
+  const ctx = r.lines.slice(Math.max(0, id - 8), id + 9);
+  const pair = l.pair !== null ? r.lines[l.pair] : null;
+  document.getElementById('detail').innerHTML = `<div class="detail">
+    <div class="row" style="justify-content:space-between"><b>${l.level === 'err' ? '<span class="pill err">Error</span> ' : l.level === 'warn' ? '<span class="pill warn">Warning</span> ' : ''}${esc(l.source)} : ${esc(l.step)}</b>
+    <div class="row">${pair ? `<button class="btn light small" id="goPair" type="button">Go to the ${l.status === 'start' ? 'end' : 'start'} of this step</button>` : ''}<button class="btn light small" id="copyLine" type="button">Copy line</button><button class="btn light small" id="closeDet" type="button">Close</button></div></div>
+    <div class="note" style="margin:4px 0 6px">${fDT(l.t)}.${String(l.t % 1000).padStart(3,'0')} &nbsp;|&nbsp; line ${id + 1} of ${r.lines.length} &nbsp;|&nbsp; status ${esc(l.status || '-')}${l.dur !== null ? ' &nbsp;|&nbsp; step took ' + fDur(l.dur) : ''}</div>
+    <div class="full">${esc(l.raw)}</div>
+    <div class="note" style="margin-top:8px">Lines around it:</div>
+    <table class="ctx">${ctx.map(c => `<tr class="click ${c.id === id ? 'me' : ''} ${c.level}" data-id="${c.id}"><td class="mono">${c.time}</td><td>${esc(c.source)}</td><td>${esc(c.step)}</td><td>${esc(c.status)}</td><td>${esc(c.detail.slice(0, 160))}</td></tr>`).join('')}</table></div>`;
+  document.getElementById('closeDet').onclick = () => { selId = null; document.getElementById('detail').innerHTML = ''; renderLog(); };
+  document.getElementById('copyLine').onclick = () => copyText(l.raw);
+  if (pair) document.getElementById('goPair').onclick = () => openLine(pair.id);
+  document.querySelectorAll('.ctx tr[data-id]').forEach(tr => tr.onclick = () => openLine(+tr.dataset.id));
+}
+
+/* ===================== noise list ===================== */
+function renderNoise() {
+  document.getElementById('noiseList').innerHTML = noise.map((n, i) => `<span>${esc(n)}<button type="button" data-i="${i}" title="Remove">&times;</button></span>`).join('');
+  document.querySelectorAll('#noiseList button').forEach(b => b.onclick = () => { noise.splice(+b.dataset.i, 1); saveNoise(); renderNoise(); renderLog(); });
+}
+document.getElementById('noiseAdd').onclick = () => { const v = document.getElementById('noiseNew').value.trim(); if (v && !noise.includes(v)) { noise.push(v); saveNoise(); renderNoise(); renderLog(); } document.getElementById('noiseNew').value = ''; };
+document.getElementById('noiseNew').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('noiseAdd').click(); });
+document.getElementById('noiseReset').onclick = () => { noise = [...DEFAULT_NOISE]; saveNoise(); renderNoise(); renderLog(); };
+
+/* ===================== export ===================== */
+function csvOfFiltered() {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const lines = filtered().out;
+  return ['Date;Time;Source;Step;Status;Took (ms);Level;Details'].concat(lines.map(l => [l.date, l.time, l.source, l.step, l.status, l.status === 'start' && l.dur !== null ? l.dur : '', l.level === 'err' ? 'Error' : l.level === 'warn' ? 'Warning' : '', l.detail].map(q).join(';'))).join('\r\n');
+}
+document.getElementById('exportCsv').onclick = () => {
+  try {
+    const blob = new Blob(['\ufeff' + csvOfFiltered()], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = R().method + '_filtered.csv'; document.body.appendChild(a); a.click(); a.remove();
+    msg('CSV file created. If nothing downloaded, use "Copy filtered".');
+  } catch (e) { msg('Download is blocked here. Use "Copy filtered" and paste into Excel.'); }
+};
+document.getElementById('copyRows').onclick = () => copyText(csvOfFiltered().replace(/;/g, '\t').replace(/"/g, ''), 'Copied. Paste into Excel or a text file.');
+function copyText(t, ok = 'Copied.') { try { navigator.clipboard.writeText(t).then(() => msg(ok), () => msg('Copy was blocked by the browser.')); } catch (e) { msg('Copy was blocked by the browser.'); } }
+function msg(t) { const m = document.getElementById('copyMsg'); m.textContent = t; setTimeout(() => { if (m.textContent === t) m.textContent = ''; }, 5000); }
+
+/* ===================== tooltip ===================== */
+const tip = document.getElementById('tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest && e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.innerHTML = t.getAttribute('data-tip'); tip.style.display = 'block';
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(window.innerWidth - w - 8, e.clientX + 14) + 'px';
+  tip.style.top = (e.clientY + h + 20 > window.innerHeight ? e.clientY - h - 10 : e.clientY + 14) + 'px';
+});
+</script>
+</body>
+</html>
