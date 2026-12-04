@@ -1,0 +1,845 @@
+// =====================================================================
+// Normalize_SampleList_FixedMassVolume.hsl
+// ---------------------------------------------------------------------
+// Made by Savvas
+//
+// WHAT IT IS
+//   For any protocol of the type "X uL sample for N ng + water to V uL"
+//   (same mass and final volume for every sample), from a short CSV:
+//     Sample_ID ; Sample_Position ; Sample_Concentration
+//   Sample N goes from source position N to destination position N.
+//   Samples that would need less than the minimum volume (e.g. 2 uL)
+//   are pre-diluted (if switched on) or excluded.
+//   Built on NormPool.hsl; the method only pipettes with the Hamilton
+//   Pipetting_Controller (PIP_Channels_WithVolumeArray).
+//
+// FUNCTIONS (in the order you use them)
+//   Calculate        CSV -> all volumes and statuses              (1 step)
+//   ShowSummary      dialog: normalized / pre-diluted / excluded  (1 step)
+//   AddTips          tips needed -> TipRequest dialog lists       (1 step)
+//   PrepareBlock     sequences + volumes for one pipetting block,
+//                    already split into 50 uL and 300 uL tips     (1 step per block)
+//   WriteReport      CSV report with all volumes                  (1 step)
+//
+// OPTIONAL: pre-dilutions packed from a chosen start position, so one
+// pre-dilution plate can be used for many runs
+//   CountPredilutions      how many samples are pre-diluted in this run
+//   ReadNextPredilStart    first free position saved by the last run
+//   AssignPredilPositions  pre-dilution wells = start, start+1, ...
+//                          (PrepareBlock uses them automatically)
+//   SaveNextPredilStart    saves the next free position for the next run
+//   Without AssignPredilPositions a sample is pre-diluted in the same
+//   well number as its Sample_Position (as before).
+//
+// PIPETTING BLOCKS (PrepareBlock, i_intBlock)
+//   1 = pre-dilution water   trough      -> pre-dilution plate  (only if pre-dilution on)
+//   2 = pre-dilution sample  source      -> pre-dilution plate, mix
+//   3 = water                trough      -> destination
+//   4 = sample               source (or pre-dilution well) -> destination, mix
+//   Water first, sample second: the sample goes into the water and the
+//   mix after the sample dispense mixes the final volume.
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\  (needs NormPool.hsl and
+//   TipRequest.hsl in the same folder)
+//
+// NAMING
+//   i_ = input, o_ = output, io_ = both
+//   arr = array, seq = sequence, str = text, flt/int = number, bln = 1 or 0
+// =====================================================================
+
+#ifndef __NORMALIZE_SAMPLELIST_FIXEDMASSVOLUME_HSL__
+#define __NORMALIZE_SAMPLELIST_FIXEDMASSVOLUME_HSL__ 1
+
+#include "NormPool.hsl"
+#include "TipRequest.hsl"
+
+namespace NORMALIZE_SAMPLELIST_FIXEDMASSVOLUME {
+
+// pre-dilution well per sample, filled by AssignPredilPositions and used by
+// PrepareBlock (blocks 1, 2 and 4). Empty = use Sample_Position (old way).
+variable s_arrPredilPos[];
+
+// ---------------------------------------------------------------------
+// Calculate
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Reads the CSV and calculates, for every sample: sample uL, water uL,
+//   pre-dilution (if needed and switched on) and status.
+//   Target concentration = mass / final volume (e.g. 1200 / 80 = 15 ng/uL).
+//
+// PARAMETERS
+//   i_strCsvFile         (input, text)   full path of the CSV, e.g. t_strCsvFile
+//   i_fltMass            (input, number) ng per sample, e.g. t_fltMass (1200)
+//   i_fltFinalVol        (input, number) final uL, e.g. t_fltFinalVol (80)
+//   i_fltSourceVol       (input, number) uL in each source tube, e.g. t_fltSourceVol (60)
+//   i_fltDeadVol         (input, number) uL that cannot be used, e.g. 0
+//   i_blnPredilution     (input, 1 or 0) 1 = pre-dilute samples that need less than
+//                                        the minimum, 0 = exclude them
+//   i_fltMinVolume       (input, number) smallest volume to pipette, e.g. 2
+//   o_arrID              (output, array) Sample_ID
+//   o_arrPos             (output, array) Sample_Position (= destination position)
+//   o_arrConc            (output, array) concentration
+//   o_arrSampleVol       (output, array) uL sample into the destination
+//   o_arrWaterVol        (output, array) uL water into the destination
+//   o_arrPredilFactor    (output, array) 0 = no pre-dilution, else the factor
+//   o_arrPredilSampleVol (output, array) uL sample into the pre-dilution well
+//   o_arrPredilWaterVol  (output, array) uL water into the pre-dilution well
+//   o_arrStatus          (output, array) "OK", "OK - pre-diluted x7", "Excluded - ..."
+//   o_strMessage         (output, text)  "" when the CSV was read, else the problem
+//
+// RETURNS (number) samples OK, -1 = CSV could not be read (show o_strMessage)
+//
+// FIXED VALUES INSIDE (change here if needed)
+//   volume after pre-dilution 5 uL, pre-dilution dead volume 10 uL,
+//   max 200 uL per well (destination and pre-dilution)
+// ---------------------------------------------------------------------
+function Calculate( variable i_strCsvFile, variable i_fltMass, variable i_fltFinalVol,
+                    variable i_fltSourceVol, variable i_fltDeadVol,
+                    variable i_blnPredilution, variable i_fltMinVolume,
+                    variable & o_arrID[], variable & o_arrPos[], variable & o_arrConc[],
+                    variable & o_arrSampleVol[], variable & o_arrWaterVol[],
+                    variable & o_arrPredilFactor[], variable & o_arrPredilSampleVol[],
+                    variable & o_arrPredilWaterVol[], variable & o_arrStatus[],
+                    variable & o_strMessage ) variable
+{
+    variable intN;
+    variable intOK;
+    variable fltFinalConc;
+    variable fltAfterPredil;
+    variable arrFinalVol[];
+    variable arrFinalConc[];
+    variable arrUsable[];
+
+    s_arrPredilPos.SetSize(0);   // new sample list: forget the pre-dilution wells of a last run
+    intN = NORMPOOL::ReadSampleList(i_strCsvFile, "", o_arrID, o_arrPos, o_arrConc, o_strMessage);
+    if (intN < 1)
+    {
+        if (o_strMessage == "")
+        {
+            o_strMessage = "No samples in the CSV file: " + i_strCsvFile;
+        }
+        Trace("Normalize_SampleList ERROR: ", o_strMessage);
+        return (-1);
+    }
+
+    if (i_fltFinalVol <= 0)
+    {
+        o_strMessage = "Final volume must be more than 0.";
+        Trace("Normalize_SampleList ERROR: ", o_strMessage);
+        return (-1);
+    }
+
+    fltFinalConc = (i_fltMass * 1.0) / i_fltFinalVol;   // * 1.0 = always a decimal division (250 / 58 = 4.31, not 4)
+    fltAfterPredil = 0;
+    if (i_blnPredilution == 1)
+    {
+        fltAfterPredil = 5;
+    }
+
+    NORMPOOL::FillArray(i_fltFinalVol, intN, arrFinalVol);
+    NORMPOOL::FillArray(fltFinalConc, intN, arrFinalConc);
+    NORMPOOL::FillArray(i_fltSourceVol - i_fltDeadVol, intN, arrUsable);
+
+    intOK = NORMPOOL::CalcNormalization(o_arrConc, arrUsable, arrFinalVol, arrFinalConc, o_arrPos,
+                                        i_fltMinVolume, fltAfterPredil, 10, 200, 200,
+                                        o_arrSampleVol, o_arrWaterVol, o_arrPredilFactor,
+                                        o_arrPredilSampleVol, o_arrPredilWaterVol, o_arrStatus);
+
+    Trace("Normalize_SampleList: ", intN, " samples, ", intOK, " OK, target ", fltFinalConc,
+          " ng/uL (", i_fltMass, " ng in ", i_fltFinalVol, " uL), pre-dilution ", i_blnPredilution);
+    return (intOK);
+}
+
+// ---------------------------------------------------------------------
+// ShowSummary
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Dialog for the operator before pipetting: how many samples are
+//   normalized, pre-diluted and excluded (with reason). No pooling.
+//
+// PARAMETERS
+//   i_arrID, i_arrPos, i_arrStatus, i_arrPredilFactor (inputs, arrays)
+//   from Calculate
+//
+// RETURNS (number) how many samples are excluded
+//   (ask "continue / abort" in the method when more than 0)
+// ---------------------------------------------------------------------
+function ShowSummary( variable & i_arrID[], variable & i_arrPos[], variable & i_arrStatus[],
+                      variable & i_arrPredilFactor[] ) variable
+{
+    variable intN;
+    variable arrFinalVol[];
+    variable arrPoolWell[];
+    variable arrPoolVol[];
+    variable arrPoolStatus[];
+    variable arrPoolWells[];
+    variable arrPoolTotals[];
+    variable arrPoolCounts[];
+
+    intN = i_arrID.GetSize();
+    NORMPOOL::FillArray(0, intN, arrFinalVol);
+    NORMPOOL::FillArray("", intN, arrPoolWell);
+    NORMPOOL::FillArray(0, intN, arrPoolVol);
+    NORMPOOL::CalcPooling(i_arrStatus, arrFinalVol, arrPoolWell, arrPoolVol, 2, 1500,
+                          arrPoolStatus, arrPoolWells, arrPoolTotals, arrPoolCounts);
+    return (NORMPOOL::ShowSummary(i_arrID, i_arrPos, i_arrStatus, i_arrPredilFactor,
+                                  arrPoolStatus, arrPoolWells, arrPoolTotals, arrPoolCounts));
+}
+
+// ---------------------------------------------------------------------
+// AddTips
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Counts the tips of all 4 blocks and adds them to the TipRequest
+//   dialog lists (for TIPMANAGEMENTLIBRARY::Edit_ShowTipEditDialogMultipleSequences):
+//     pre-dilution water : same tips for the whole block
+//     pre-dilution sample: new tip for every sample
+//     water              : same tips for the whole block
+//     sample             : new tip for every sample
+//   for 50 uL tips (up to 50 uL) and 300 uL tips (50 to 300 uL).
+//   The lists are NOT cleared first (use TIPREQUEST::Clear before, if needed).
+//
+// PARAMETERS
+//   io_arrNames          (input/output, array) e.g. t_arrTipEditNames
+//   io_arrCounts         (input/output, array) e.g. t_arrTipEditCounts
+//   i_strCounter50       (input, text) 50 uL tip counter, e.g. t_strTipCounter50
+//   i_strCounter300      (input, text) 300 uL tip counter, e.g. t_strTipCounter300
+//   i_arrSampleVol, i_arrWaterVol, i_arrPredilSampleVol, i_arrPredilWaterVol,
+//   i_arrStatus          (inputs, arrays) from Calculate
+//
+// RETURNS (number) tips added in total
+// ---------------------------------------------------------------------
+function AddTips( variable & io_arrNames[], variable & io_arrCounts[],
+                  variable i_strCounter50, variable i_strCounter300,
+                  variable & i_arrSampleVol[], variable & i_arrWaterVol[],
+                  variable & i_arrPredilSampleVol[], variable & i_arrPredilWaterVol[],
+                  variable & i_arrStatus[] ) variable
+{
+    variable intTips;
+    variable intTotal;
+
+    intTotal = 0;
+
+    // 50 uL tips
+    intTips = NORMPOOL::CountTips(i_arrPredilWaterVol, i_arrStatus, 0, 50, 0, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter50, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrPredilSampleVol, i_arrStatus, 0, 50, 1, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter50, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrWaterVol, i_arrStatus, 0, 50, 0, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter50, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrSampleVol, i_arrStatus, 0, 50, 1, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter50, intTips);
+    intTotal = intTotal + intTips;
+
+    // 300 uL tips
+    intTips = NORMPOOL::CountTips(i_arrPredilWaterVol, i_arrStatus, 50, 300, 0, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter300, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrPredilSampleVol, i_arrStatus, 50, 300, 1, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter300, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrWaterVol, i_arrStatus, 50, 300, 0, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter300, intTips);
+    intTotal = intTotal + intTips;
+    intTips = NORMPOOL::CountTips(i_arrSampleVol, i_arrStatus, 50, 300, 1, 8);
+    TIPREQUEST::Add(io_arrNames, io_arrCounts, i_strCounter300, intTips);
+    intTotal = intTotal + intTips;
+
+    Trace("Normalize_SampleList: tips added = ", intTotal);
+    return (intTotal);
+}
+
+// ---------------------------------------------------------------------
+// PrepareBlock
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Builds aspirate + dispense sequences and the volume list for ONE
+//   pipetting block, already split by tip size:
+//     ...S = 50 uL tips  (more than 0, up to 50 uL)
+//     ...L = 300 uL tips (more than 50, up to 300 uL)
+//   Then pipette with PIPETTING_CONTROLLER::PIP_Channels_WithVolumeArray:
+//     If returned number greater than 0 -> PIP with seqAspS, seqDispS, arrVolS
+//     If o_intLarge greater than 0      -> PIP with seqAspL, seqDispL, arrVolL
+//
+// PARAMETERS
+//   i_intBlock           (input, number) 1 = pre-dilution water, 2 = pre-dilution sample,
+//                                        3 = water, 4 = sample (see top of file)
+//   i_seqSource          (input, sequence) source tubes, e.g. seqSource
+//   i_seqPredil          (input, sequence) pre-dilution plate, e.g. ML_STAR.seq_Predil
+//                                          (any sequence if pre-dilution is off)
+//   i_seqDest            (input, sequence) destination, e.g. seqDest
+//   i_seqWater           (input, sequence) water trough, e.g. ML_STAR.seq_Water
+//   i_arrPos, i_arrPredilFactor, i_arrSampleVol, i_arrWaterVol,
+//   i_arrPredilSampleVol, i_arrPredilWaterVol, i_arrStatus
+//                        (inputs, arrays) from Calculate
+//   o_seqAspS, o_seqDispS (outputs, sequences) 50 uL tip transfers
+//   o_arrVolS             (output, array)      their volumes
+//   o_seqAspL, o_seqDispL (outputs, sequences) 300 uL tip transfers
+//   o_arrVolL             (output, array)      their volumes
+//   o_intLarge            (output, number)     transfers for 300 uL tips
+//
+// RETURNS (number) transfers for 50 uL tips (0 = no 50 uL pipetting)
+// ---------------------------------------------------------------------
+function PrepareBlock( variable i_intBlock,
+                       sequence i_seqSource, sequence i_seqPredil, sequence i_seqDest, sequence i_seqWater,
+                       variable & i_arrPos[], variable & i_arrPredilFactor[],
+                       variable & i_arrSampleVol[], variable & i_arrWaterVol[],
+                       variable & i_arrPredilSampleVol[], variable & i_arrPredilWaterVol[],
+                       variable & i_arrStatus[],
+                       sequence & o_seqAspS, sequence & o_seqDispS, variable & o_arrVolS[],
+                       sequence & o_seqAspL, sequence & o_seqDispL, variable & o_arrVolL[],
+                       variable & o_intLarge ) variable
+{
+    sequence seqAsp;
+    sequence seqDisp;
+    variable arrVol[];
+    variable intCount;
+    variable intSmall;
+    variable strName;
+    variable arrPredilPos[];   // pre-dilution well per sample
+    variable intI;
+
+    intCount = 0;
+    strName = "";
+    o_intLarge = 0;
+
+    // pre-dilution wells: from AssignPredilPositions if it was used, else Sample_Position
+    arrPredilPos.SetSize(0);
+    intI = 0;
+    while (intI < i_arrPos.GetSize())
+    {
+        if (s_arrPredilPos.GetSize() == i_arrPos.GetSize())
+        {
+            arrPredilPos.AddAsLast(s_arrPredilPos.GetAt(intI));
+        }
+        else
+        {
+            arrPredilPos.AddAsLast(i_arrPos.GetAt(intI));
+        }
+        intI = intI + 1;
+    }
+
+    if (i_intBlock == 1)
+    {
+        strName = "pre-dilution water";
+        intCount = NORMPOOL::BuildTransfer(i_seqPredil, arrPredilPos, i_arrPredilWaterVol, i_arrStatus, seqDisp, arrVol);
+        NORMPOOL::BuildRepeatedSequence(i_seqWater, intCount, seqAsp);
+    }
+    if (i_intBlock == 2)
+    {
+        strName = "pre-dilution sample";
+        NORMPOOL::BuildTransfer(i_seqSource, i_arrPos, i_arrPredilSampleVol, i_arrStatus, seqAsp, arrVol);
+        intCount = NORMPOOL::BuildTransfer(i_seqPredil, arrPredilPos, i_arrPredilSampleVol, i_arrStatus, seqDisp, arrVol);
+    }
+    if (i_intBlock == 3)
+    {
+        strName = "water";
+        intCount = NORMPOOL::BuildTransfer(i_seqDest, i_arrPos, i_arrWaterVol, i_arrStatus, seqDisp, arrVol);
+        NORMPOOL::BuildRepeatedSequence(i_seqWater, intCount, seqAsp);
+    }
+    if (i_intBlock == 4)
+    {
+        strName = "sample";
+        NORMPOOL::BuildSampleSource(i_seqSource, i_seqPredil, i_arrPos, arrPredilPos, i_arrPredilFactor,
+                                    i_arrSampleVol, i_arrStatus, seqAsp, arrVol);
+        intCount = NORMPOOL::BuildTransfer(i_seqDest, i_arrPos, i_arrSampleVol, i_arrStatus, seqDisp, arrVol);
+    }
+
+    if (strName == "")
+    {
+        Trace("Normalize_SampleList ERROR: PrepareBlock, block ", i_intBlock, " does not exist (use 1 to 4)");
+        o_arrVolS.SetSize(0);
+        o_arrVolL.SetSize(0);
+        SeqRemoveAll(o_seqAspS);
+        SeqRemoveAll(o_seqDispS);
+        SeqRemoveAll(o_seqAspL);
+        SeqRemoveAll(o_seqDispL);
+        return (0);
+    }
+
+    intSmall = NORMPOOL::SplitByVolume(seqAsp, seqDisp, arrVol, 0, 50, o_seqAspS, o_seqDispS, o_arrVolS);
+    o_intLarge = NORMPOOL::SplitByVolume(seqAsp, seqDisp, arrVol, 50, 300, o_seqAspL, o_seqDispL, o_arrVolL);
+
+    Trace("Normalize_SampleList: block ", i_intBlock, " (", strName, "): ", intCount,
+          " transfers, 50 uL tips = ", intSmall, ", 300 uL tips = ", o_intLarge);
+    return (intSmall);
+}
+
+// ---------------------------------------------------------------------
+// WriteReport
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   CSV report (";" separated, opens in Excel), one row per sample,
+//   with all volumes and statuses. Destination position = source position.
+//
+// PARAMETERS
+//   i_strFilePath  (input, text) full path of the new CSV, e.g.
+//                  "C:\Program Files (x86)\Hamilton\LogFiles\TubeTransfers_Script5.csv"
+//   i_fltMass, i_fltFinalVol (inputs, numbers) as in Calculate
+//   all arrays     (inputs) from Calculate
+//
+// RETURNS (number) 1 = written, 0 = could not write (see trace)
+// ---------------------------------------------------------------------
+function WriteReport( variable i_strFilePath, variable i_fltMass, variable i_fltFinalVol,
+                      variable & i_arrID[], variable & i_arrPos[], variable & i_arrConc[],
+                      variable & i_arrSampleVol[], variable & i_arrWaterVol[],
+                      variable & i_arrPredilFactor[], variable & i_arrPredilSampleVol[],
+                      variable & i_arrPredilWaterVol[], variable & i_arrStatus[] ) variable
+{
+    variable intN;
+    variable arrFinalVol[];
+    variable arrFinalConc[];
+    variable arrPoolWell[];
+    variable arrPoolVol[];
+    variable arrPoolStatus[];
+
+    intN = i_arrID.GetSize();
+    NORMPOOL::FillArray(i_fltFinalVol, intN, arrFinalVol);
+    if (i_fltFinalVol > 0)
+    {
+        NORMPOOL::FillArray((i_fltMass * 1.0) / i_fltFinalVol, intN, arrFinalConc);
+    }
+    else
+    {
+        NORMPOOL::FillArray(0, intN, arrFinalConc);
+    }
+    NORMPOOL::FillArray("", intN, arrPoolWell);
+    NORMPOOL::FillArray(0, intN, arrPoolVol);
+    NORMPOOL::FillArray("Not pooled", intN, arrPoolStatus);
+
+    return (NORMPOOL::WriteReport(i_strFilePath, i_arrID, i_arrPos, i_arrPos, i_arrConc, arrFinalConc,
+                                  arrFinalVol, i_arrPredilFactor, i_arrPredilSampleVol, i_arrPredilWaterVol,
+                                  i_arrSampleVol, i_arrWaterVol, i_arrStatus,
+                                  arrPoolWell, arrPoolVol, arrPoolStatus));
+}
+
+// ---------------------------------------------------------------------
+// GetLastPosition
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Gives the highest Sample_Position number of the CSV (all samples, also
+//   the excluded ones, because their tubes are on the deck too).
+//   Use it before loading, with SET_SEQUENCEBLOCK_FORLOOPREPEAT::SetBlock,
+//   so only the carriers / racks that hold samples are loaded.
+//   Example: positions 1 to 16 -> returns 16 -> only tube carrier 1 (1-32).
+//
+// PARAMETERS
+//   i_arrPos  (input, array) Sample_Position per sample, from Calculate (arrPos)
+//
+// RETURNS (number) the highest position, or 0 if a position is not a number
+//   (e.g. a well name like A1). With 0, do not limit the loading.
+// ---------------------------------------------------------------------
+function GetLastPosition( variable & i_arrPos[] ) variable
+{
+    variable intI;      // sample index
+    variable intN;      // number of samples
+    variable intLast;   // highest position found
+    variable intPos;    // position of one sample
+    variable strPos;    // the same position as text
+    variable strFirst;  // first character of strPos
+
+    intN = i_arrPos.GetSize();
+    intLast = 0;
+    intI = 0;
+    while (intI < intN)
+    {
+        strPos = i_arrPos.GetAt(intI);
+        if (StrGetType(strPos) != "s")
+        {
+            strPos = StrIStr(strPos);   // number -> text
+        }
+        strFirst = StrLeft(strPos, 1);
+        if (StrIsDigit(strFirst) == 0)
+        {
+            Trace("Normalize_SampleList GetLastPosition: position ", strPos, " is not a number, load all carriers");
+            return (0);
+        }
+        intPos = StrIVal(strPos);
+        if (intPos > intLast)
+        {
+            intLast = intPos;
+        }
+        intI = intI + 1;
+    }
+    Trace("Normalize_SampleList GetLastPosition: last position = ", intLast);
+    return (intLast);
+}
+
+// ---------------------------------------------------------------------
+// CheckPositions
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Checks BEFORE the run that every Sample_Position of the CSV exists in a
+//   sequence (source or destination), so the run does not stop halfway
+//   with "The position B6 is invalid for the current labware".
+//   - a NUMBER (1, 16, 96) must be between 1 and the number of positions
+//     of the sequence (tubes on 3 carriers = 1 to 96)
+//   - a WELL NAME (A1, B6) must exist on the FIRST labware of the
+//     sequence (a plate or a TPX rack; tube carriers have no well names)
+//
+// PARAMETERS
+//   i_seq         (sequence) e.g. ML_STAR.seqSource or ML_STAR.seqDest
+//   i_arrPos      (input, array) Sample_Position per sample (arrPos)
+//   o_strMessage  (output, text) what is wrong, for a User Output step;
+//                 "" when everything is OK
+//
+// RETURNS (number) 1 = all positions exist, 0 = at least one does not
+// ---------------------------------------------------------------------
+function CheckPositions( sequence & i_seq, variable & i_arrPos[], variable & o_strMessage ) variable
+{
+    variable intTotal;       // positions in the sequence
+    variable intI;           // index
+    variable intN;           // number of samples
+    variable intPos;         // position as number
+    variable intBad;         // positions that do not exist
+    variable strPos;         // one position as text
+    variable strFirst;       // first character of strPos
+    variable strLabware;     // labware id of the first labware
+    variable strThis;        // labware id at position intI
+    variable strId;          // position id at position intI
+    variable strNames;       // all well names of the first labware, e.g. ",A1,B1,"
+    variable strBadList;     // positions that do not exist, for the message
+    variable strSeqName;     // name of the sequence, for the message
+
+    o_strMessage = "";
+    strSeqName = SeqGetName(i_seq);
+    intTotal = i_seq.GetTotal();
+    if (intTotal < 1)
+    {
+        o_strMessage = "Sequence " + strSeqName + " is empty.";
+        Trace("Normalize_SampleList CheckPositions ERROR: ", o_strMessage);
+        return (0);
+    }
+
+    // well names of the first labware of the sequence
+    i_seq.SetMax(intTotal);
+    i_seq.SetCurrentPosition(1);
+    strLabware = SeqGetLabwareId(i_seq);
+    strNames = ",";
+    intI = 1;
+    while (intI <= intTotal)
+    {
+        i_seq.SetCurrentPosition(intI);
+        strThis = SeqGetLabwareId(i_seq);
+        if (strThis == strLabware)
+        {
+            strId = SeqGetPositionId(i_seq);
+            strNames = strNames + strId + ",";
+        }
+        intI = intI + 1;
+    }
+    i_seq.SetCurrentPosition(1);
+
+    intN = i_arrPos.GetSize();
+    intBad = 0;
+    strBadList = "";
+    intI = 0;
+    while (intI < intN)
+    {
+        strPos = i_arrPos.GetAt(intI);
+        if (StrGetType(strPos) != "s")
+        {
+            strPos = StrIStr(strPos);   // number -> text
+        }
+        strFirst = StrLeft(strPos, 1);
+        if (StrIsDigit(strFirst))
+        {
+            intPos = StrIVal(strPos);
+            if ((intPos < 1) || (intPos > intTotal))
+            {
+                intBad = intBad + 1;
+                strBadList = strBadList + " " + strPos;
+            }
+        }
+        else
+        {
+            strId = "," + strPos + ",";
+            if (StrFind(strNames, strId) < 0)
+            {
+                intBad = intBad + 1;
+                strBadList = strBadList + " " + strPos;
+            }
+        }
+        intI = intI + 1;
+    }
+
+    if (intBad > 0)
+    {
+        o_strMessage = "The CSV has " + StrIStr(intBad) + " position(s) that do not exist in " + strSeqName
+                     + " (" + strLabware + "):" + strBadList
+                     + ". For tubes use numbers 1 to " + StrIStr(intTotal)
+                     + ", for plates or racks use numbers or well names (A1 ... H12).";
+        Trace("Normalize_SampleList CheckPositions ERROR: ", o_strMessage);
+        return (0);
+    }
+    Trace("Normalize_SampleList CheckPositions: all ", intN, " positions exist in ", strSeqName);
+    return (1);
+}
+
+// ---------------------------------------------------------------------
+// IsStatusOK (private): 1 if the status text starts with "OK"
+// ---------------------------------------------------------------------
+private function IsStatusOK( variable i_strStatus ) variable
+{
+    variable strStatus;   // status text
+    variable strLeft;     // first 2 characters
+
+    strStatus = i_strStatus;
+    strLeft = StrLeft(strStatus, 2);
+    if (strLeft == "OK")
+    {
+        return (1);
+    }
+    return (0);
+}
+
+// ---------------------------------------------------------------------
+// CountPredilutions
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Counts the samples of this run that are pre-diluted (status OK and
+//   pre-dilution factor greater than 0).
+//
+// PARAMETERS
+//   i_arrPredilFactor  (input, array) from Calculate (arrPredilFactor)
+//   i_arrStatus        (input, array) from Calculate (arrStatus)
+//
+// RETURNS (number) how many pre-dilutions (0 = none, skip the dialog)
+// ---------------------------------------------------------------------
+function CountPredilutions( variable & i_arrPredilFactor[], variable & i_arrStatus[] ) variable
+{
+    variable intI;      // sample index
+    variable intCount;  // pre-dilutions found
+
+    intCount = 0;
+    intI = 0;
+    while (intI < i_arrStatus.GetSize())
+    {
+        if ((IsStatusOK(i_arrStatus.GetAt(intI)) == 1) && (i_arrPredilFactor.GetAt(intI) > 0))
+        {
+            intCount = intCount + 1;
+        }
+        intI = intI + 1;
+    }
+    Trace("Normalize_SampleList: pre-dilutions in this run = ", intCount);
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// AssignPredilPositions
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Gives the pre-diluted samples the wells start, start+1, start+2 ...
+//   on the pre-dilution plate (column order: 1 = A1, 2 = B1 ... 9 = A2),
+//   instead of the well of their Sample_Position. So the operator can use
+//   one pre-dilution plate for many runs.
+//   PrepareBlock then uses these wells by itself (blocks 1, 2 and 4).
+//
+// PARAMETERS
+//   i_intFirstPos      (input, number) first free position, e.g. t_intPredilStart
+//                      (1 = new plate)
+//   i_seqPredil        (sequence) pre-dilution plate, e.g. ML_STAR.seq_Predil
+//   i_arrPredilFactor  (input, array) from Calculate
+//   i_arrStatus        (input, array) from Calculate
+//   o_arrPredilPos     (output, array) pre-dilution position per sample
+//                      ("" for samples without pre-dilution), for traces / report
+//   o_intNextFree      (output, number) first free position for the next run
+//                      (greater than the plate size = plate full)
+//   o_strMessage       (output, text) for a User Output step, e.g.
+//                      "2 pre-dilutions in wells A3 to B3 ... Next run: start at 19 (C3)."
+//
+// RETURNS (number) how many pre-dilutions got a well,
+//   -1 = the start position is wrong or the free wells are not enough
+//        (nothing is assigned, o_strMessage says why)
+// ---------------------------------------------------------------------
+function AssignPredilPositions( variable i_intFirstPos, sequence & i_seqPredil,
+                                variable & i_arrPredilFactor[], variable & i_arrStatus[],
+                                variable & o_arrPredilPos[], variable & o_intNextFree,
+                                variable & o_strMessage ) variable
+{
+    variable intTotal;    // wells on the pre-dilution plate
+    variable intCount;    // pre-dilutions in this run
+    variable intLast;     // last well used
+    variable intNext;     // next well to give
+    variable intI;        // sample index
+    variable strFirstId;  // well name of the first well, e.g. A3
+    variable strLastId;   // well name of the last well
+    variable strNextId;   // well name of the next free well
+    variable strPos;      // position as text
+
+    o_arrPredilPos.SetSize(0);
+    s_arrPredilPos.SetSize(0);
+    o_intNextFree = i_intFirstPos;
+    o_strMessage = "";
+    intTotal = i_seqPredil.GetTotal();
+    intCount = CountPredilutions(i_arrPredilFactor, i_arrStatus);
+    intLast = i_intFirstPos + intCount - 1;
+
+    if ((i_intFirstPos < 1) || (i_intFirstPos > intTotal))
+    {
+        o_strMessage = "First pre-dilution position must be 1 to " + StrIStr(intTotal) + ".";
+        Trace("Normalize_SampleList AssignPredilPositions ERROR: ", o_strMessage);
+        return (-1);
+    }
+    if (intLast > intTotal)
+    {
+        o_strMessage = "This run needs " + StrIStr(intCount) + " pre-dilution wells, but from position "
+                     + StrIStr(i_intFirstPos) + " only " + StrIStr(intTotal - i_intFirstPos + 1)
+                     + " are free. Use a new pre-dilution plate and start at 1.";
+        Trace("Normalize_SampleList AssignPredilPositions ERROR: ", o_strMessage);
+        return (-1);
+    }
+
+    intNext = i_intFirstPos;
+    intI = 0;
+    while (intI < i_arrStatus.GetSize())
+    {
+        strPos = "";
+        if ((IsStatusOK(i_arrStatus.GetAt(intI)) == 1) && (i_arrPredilFactor.GetAt(intI) > 0))
+        {
+            strPos = StrIStr(intNext);
+            intNext = intNext + 1;
+        }
+        o_arrPredilPos.AddAsLast(strPos);
+        s_arrPredilPos.AddAsLast(strPos);
+        intI = intI + 1;
+    }
+    o_intNextFree = intNext;
+
+    if (intCount == 0)
+    {
+        o_strMessage = "No pre-dilutions in this run.";
+        Trace("Normalize_SampleList AssignPredilPositions: ", o_strMessage);
+        return (0);
+    }
+
+    i_seqPredil.SetMax(intTotal);
+    i_seqPredil.SetCurrentPosition(i_intFirstPos);
+    strFirstId = SeqGetPositionId(i_seqPredil);
+    i_seqPredil.SetCurrentPosition(intLast);
+    strLastId = SeqGetPositionId(i_seqPredil);
+    o_strMessage = StrIStr(intCount) + " pre-dilution(s) in wells " + strFirstId + " to " + strLastId
+                 + " (positions " + StrIStr(i_intFirstPos) + " to " + StrIStr(intLast) + ").";
+    if (intNext <= intTotal)
+    {
+        i_seqPredil.SetCurrentPosition(intNext);
+        strNextId = SeqGetPositionId(i_seqPredil);
+        o_strMessage = o_strMessage + " Next run: start at " + StrIStr(intNext) + " (" + strNextId + ").";
+    }
+    else
+    {
+        o_strMessage = o_strMessage + " The plate is full after this run: next run use a new plate (start at 1).";
+    }
+    i_seqPredil.SetCurrentPosition(1);
+    Trace("Normalize_SampleList AssignPredilPositions: ", o_strMessage);
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// ReadNextPredilStart
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Reads the first free pre-dilution position saved by the last run
+//   (SaveNextPredilStart). Use it as the default value of the dialog.
+//
+// PARAMETERS
+//   i_strFile  (input, text) e.g. "C:\...\Custom_TubeTransfers\Reports\Predil_NextPosition.txt"
+//
+// RETURNS (number) the saved position, or 1 (new plate) if the file does
+//   not exist or holds no number
+// ---------------------------------------------------------------------
+function ReadNextPredilStart( variable i_strFile ) variable
+{
+    file     hdlFile;   // the text file
+    string   strLine;   // one line
+    variable strText;   // the line as variable
+    variable strFirst;  // first character
+    variable intPos;    // the position read
+
+    intPos = 1;
+    onerror goto errPredilRead;
+    err.Clear();
+    hdlFile.SetDelimiter(hslAsciiText);
+    hdlFile.Open(i_strFile, hslRead);
+    {
+        if (hdlFile.Eof() == 0)
+        {
+            strLine = hdlFile.ReadString();
+            strText = strLine;
+            strFirst = StrLeft(strText, 1);
+            if (StrIsDigit(strFirst))
+            {
+                intPos = StrIVal(strText);
+            }
+        }
+        hdlFile.Close();
+    }
+    errPredilRead : {}
+    onerror goto 0;
+    if (intPos < 1)
+    {
+        intPos = 1;
+    }
+    Trace("Normalize_SampleList ReadNextPredilStart: ", intPos);
+    return (intPos);
+}
+
+// ---------------------------------------------------------------------
+// SaveNextPredilStart
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Saves the next free pre-dilution position (o_intNextFree of
+//   AssignPredilPositions) for the next run. Use it at the END of the run
+//   (after WriteReport), so an aborted run does not move the position.
+//   A position greater than the plate size is saved as 1 (new plate).
+//
+// PARAMETERS
+//   i_strFile     (input, text) the same file as ReadNextPredilStart
+//   i_intNext     (input, number) e.g. intPredilNext
+//   i_intTotal    (input, number) wells on the pre-dilution plate, normally 96
+//
+// RETURNS (number) 1 = saved, 0 = could not write (see trace)
+// ---------------------------------------------------------------------
+function SaveNextPredilStart( variable i_strFile, variable i_intNext, variable i_intTotal ) variable
+{
+    file     hdlFile;   // the text file
+    variable intNext;   // position to save
+    variable strText;   // position as text
+    variable blnOK;     // 1 = written
+
+    intNext = i_intNext;
+    if (intNext > i_intTotal)
+    {
+        intNext = 1;
+    }
+    strText = StrIStr(intNext);
+    blnOK = 0;
+    onerror goto errPredilWrite;
+    err.Clear();
+    hdlFile.SetDelimiter(hslAsciiText);
+    hdlFile.Open(i_strFile, hslWrite);
+    {
+        hdlFile.WriteString(strText);
+        hdlFile.Close();
+        blnOK = 1;
+    }
+    errPredilWrite : {}
+    onerror goto 0;
+    if (blnOK == 1)
+    {
+        Trace("Normalize_SampleList SaveNextPredilStart: next run starts at ", intNext);
+    }
+    else
+    {
+        Trace("Normalize_SampleList SaveNextPredilStart ERROR: cannot write ", i_strFile);
+    }
+    return (blnOK);
+}
+
+} // namespace NORMALIZE_SAMPLELIST_FIXEDMASSVOLUME
+
+#endif

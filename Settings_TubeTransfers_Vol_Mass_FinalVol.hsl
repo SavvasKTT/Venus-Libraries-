@@ -1,0 +1,290 @@
+// =====================================================================
+// Settings_TubeTransfers_Vol_Mass_FinalVol.hsl
+// ---------------------------------------------------------------------
+// Made by Savvas
+//
+// WHAT IT IS
+//   Settings table of the Custom_TubeTransfers protocol (8 scripts).
+//   One step gives everything a script needs, instead of 8 If blocks:
+//     GetScriptSettings : transfer volume, mass, final volume, source
+//                         volume, CSV yes/no, description
+//     SelectSequences   : the source and destination deck sequences of
+//                         the script
+//
+// THE 8 SCRIPTS (customer spec "Custom scripts Tube transfers")
+//   Script  Source              Destination        What
+//   1       2 mL tube           QIAGEN CL 0.85 mL  60 uL
+//   2       2 mL tube           twin.tec plate     60 uL
+//   3       TPX 0.2 mL (set A)  QIAGEN CL 0.85 mL  58 uL
+//   4       TPX 0.65 mL (set A) QIAGEN CL 0.85 mL  58 uL
+//   5       2 mL tube           TPX 0.2 mL set A   1200 ng + water to 80 uL (CSV)
+//   6       2 mL tube           TPX 0.65 mL set A  1200 ng + water to 80 uL (CSV)
+//   7       TPX 0.2 mL set A    TPX 0.2 mL set B   250 ng + water to 58 uL (CSV)
+//   8       TPX 0.65 mL set A   TPX 0.65 mL set B  250 ng + water to 58 uL (CSV)
+//   Source volume = everything in the source tube is usable
+//   (60 uL in the 2 mL tubes, 80 uL after scripts 5/6, 58 uL for 3/4).
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\
+//
+// TO CHANGE A VALUE
+//   Edit the numbers in GetScriptSettings below (one block per script).
+//
+// NAMING
+//   i_ = input, o_ = output (filled by the function)
+//   flt = number with decimals, int = whole number, str = text,
+//   bln = 1 or 0, seq = sequence
+// =====================================================================
+
+#ifndef __SETTINGS_TUBETRANSFERS_VOL_MASS_FINALVOL_HSL__
+#define __SETTINGS_TUBETRANSFERS_VOL_MASS_FINALVOL_HSL__ 1
+
+#include "HSLSeqLib.hsl"
+#include "HSLStrLib.hsl"
+
+namespace SETTINGS_TUBETRANSFERS_VOL_MASS_FINALVOL {
+
+// ---------------------------------------------------------------------
+// ScriptNumber (private, used by the 2 functions below)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Turns the value from the dialog into a whole number 1 to 8.
+//   Works with a number (5) or with the Text of a drop down list item
+//   that starts with the number ("5" or "5  2 mL tube to TPX 0.2 ...").
+//   So the drop down can show the full script name.
+//
+// PARAMETERS
+//   i_value  (input) number or text from the dialog
+//
+// RETURNS (number) the script number, 0 if the text does not start with a digit
+// ---------------------------------------------------------------------
+private function ScriptNumber( variable i_value ) variable
+{
+    variable strText;     // the dialog text
+    variable strChar;     // one character
+    variable strDigits;   // the digits found at the start
+    variable intLen;      // length of the text
+    variable i;           // character position (starts at 0)
+
+    variable strType;     // "i" whole number, "f" decimal, "s" text
+
+    strType = StrGetType(i_value);
+    if (strType != "s")
+    {
+        return (i_value);
+    }
+    strText = i_value;
+    strDigits = "";
+    intLen = StrGetLength(strText);
+    i = 0;
+    while (i < intLen)
+    {
+        strChar = StrMid(strText, i, 1);
+        if (StrIsDigit(strChar) == 0)
+        {
+            break;
+        }
+        strDigits = strDigits + strChar;
+        i = i + 1;
+    }
+    if (strDigits == "")
+    {
+        return (0);
+    }
+    return (StrIVal(strDigits));
+}
+
+// ---------------------------------------------------------------------
+// GetScriptSettings
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Gives the values of one script (1 to 8).
+//
+// PARAMETERS
+//   i_intScript        (input, number or text) script 1 to 8, e.g. t_intScript;
+//                      text from the drop down is fine if it starts with the number
+//   o_fltTransferVol   (output, number) uL per tube, scripts 1-4 (0 for 5-8)
+//   o_fltMass          (output, number) ng per sample, scripts 5-8 (0 for 1-4)
+//   o_fltFinalVol      (output, number) final uL in the destination, 5-8
+//   o_fltSourceVol     (output, number) uL in the source tube (all usable)
+//   o_blnUsesCsv       (output, 1 or 0) 1 = script reads a CSV (5-8)
+//   o_strDescription   (output, text)   e.g. "Script 5: 2 mL tube -> TPX 0.2 mL,
+//                                       1200 ng + water to 80 uL"
+//
+// RETURNS (number) 1 = OK, 0 = script number not 1 to 8 (outputs are 0)
+// ---------------------------------------------------------------------
+function GetScriptSettings( variable i_intScript,
+                            variable & o_fltTransferVol, variable & o_fltMass,
+                            variable & o_fltFinalVol, variable & o_fltSourceVol,
+                            variable & o_blnUsesCsv, variable & o_strDescription ) variable
+{
+    o_fltTransferVol = 0;
+    o_fltMass = 0;
+    o_fltFinalVol = 0;
+    o_fltSourceVol = 0;
+    o_blnUsesCsv = 0;
+    o_strDescription = "";
+    i_intScript = ScriptNumber(i_intScript);
+
+    if (i_intScript == 1)
+    {
+        o_fltTransferVol = 60;
+        o_fltSourceVol = 60;
+        o_strDescription = "Script 1: 2 mL tube -> QIAGEN CL 0.85 mL, 60 uL";
+    }
+    if (i_intScript == 2)
+    {
+        o_fltTransferVol = 60;
+        o_fltSourceVol = 60;
+        o_strDescription = "Script 2: 2 mL tube -> twin.tec plate, 60 uL";
+    }
+    if (i_intScript == 3)
+    {
+        o_fltTransferVol = 58;
+        o_fltSourceVol = 58;
+        o_strDescription = "Script 3: TPX 0.2 mL -> QIAGEN CL 0.85 mL, 58 uL";
+    }
+    if (i_intScript == 4)
+    {
+        o_fltTransferVol = 58;
+        o_fltSourceVol = 58;
+        o_strDescription = "Script 4: TPX 0.65 mL -> QIAGEN CL 0.85 mL, 58 uL";
+    }
+    if (i_intScript == 5)
+    {
+        o_fltMass = 1200;
+        o_fltFinalVol = 80;
+        o_fltSourceVol = 60;
+        o_blnUsesCsv = 1;
+        o_strDescription = "Script 5: 2 mL tube -> TPX 0.2 mL, 1200 ng + water to 80 uL";
+    }
+    if (i_intScript == 6)
+    {
+        o_fltMass = 1200;
+        o_fltFinalVol = 80;
+        o_fltSourceVol = 60;
+        o_blnUsesCsv = 1;
+        o_strDescription = "Script 6: 2 mL tube -> TPX 0.65 mL, 1200 ng + water to 80 uL";
+    }
+    if (i_intScript == 7)
+    {
+        o_fltMass = 250;
+        o_fltFinalVol = 58;
+        o_fltSourceVol = 80;
+        o_blnUsesCsv = 1;
+        o_strDescription = "Script 7: TPX 0.2 mL -> new TPX 0.2 mL, 250 ng + water to 58 uL";
+    }
+    if (i_intScript == 8)
+    {
+        o_fltMass = 250;
+        o_fltFinalVol = 58;
+        o_fltSourceVol = 80;
+        o_blnUsesCsv = 1;
+        o_strDescription = "Script 8: TPX 0.65 mL -> new TPX 0.65 mL, 250 ng + water to 58 uL";
+    }
+
+    if (o_strDescription == "")
+    {
+        Trace("Settings_TubeTransfers ERROR: script ", i_intScript, " does not exist (use 1 to 8)");
+        return (0);
+    }
+    Trace("Settings_TubeTransfers: ", o_strDescription);
+    return (1);
+}
+
+// ---------------------------------------------------------------------
+// SelectSequences
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Copies the source and destination deck sequences of the script into
+//   o_seqSource and o_seqDest (replaces 8 If blocks with 2 Copy steps).
+//   Pass ALL deck sequences; the function takes the 2 it needs.
+//
+// PARAMETERS
+//   i_intScript     (input, number or text) script 1 to 8 (same as GetScriptSettings)
+//   i_seqTube2mL    (input, sequence) 2 mL tubes, all carriers, e.g. ML_STAR.seq_Tube2mL
+//   i_seqQiagenCL   (input, sequence) QIAGEN CL 0.85 mL rack, e.g. ML_STAR.seq_QiagenCL
+//   i_seqTwinTec    (input, sequence) twin.tec plate, e.g. ML_STAR.seq_TwinTec
+//   i_seqTPX02_A    (input, sequence) TPX 0.2 mL, first set
+//   i_seqTPX02_B    (input, sequence) TPX 0.2 mL, second set (script 7 destination)
+//   i_seqTPX065_A   (input, sequence) TPX 0.65 mL, first set
+//   i_seqTPX065_B   (input, sequence) TPX 0.65 mL, second set (script 8 destination)
+//   o_seqSource     (output, sequence) source of this script, e.g. seqSource
+//   o_seqDest       (output, sequence) destination of this script, e.g. seqDest
+//
+// RETURNS (number) 1 = OK, 0 = script number not 1 to 8
+//
+// NOTE
+//   o_seqSource and o_seqDest are normal Sequence variables (not arrays).
+//   They start at position 1 and keep all positions; set the end
+//   position / count in the method (scripts 1-4) if needed.
+// ---------------------------------------------------------------------
+function SelectSequences( variable i_intScript,
+                          sequence & i_seqTube2mL, sequence & i_seqQiagenCL, sequence & i_seqTwinTec,
+                          sequence & i_seqTPX02_A, sequence & i_seqTPX02_B,
+                          sequence & i_seqTPX065_A, sequence & i_seqTPX065_B,
+                          sequence & o_seqSource, sequence & o_seqDest ) variable
+{
+    variable blnOK;
+
+    blnOK = 1;
+    i_intScript = ScriptNumber(i_intScript);
+    if (i_intScript == 1)
+    {
+        SeqCopySequence(o_seqSource, i_seqTube2mL);
+        SeqCopySequence(o_seqDest, i_seqQiagenCL);
+    }
+    if (i_intScript == 2)
+    {
+        SeqCopySequence(o_seqSource, i_seqTube2mL);
+        SeqCopySequence(o_seqDest, i_seqTwinTec);
+    }
+    if (i_intScript == 3)
+    {
+        SeqCopySequence(o_seqSource, i_seqTPX02_A);
+        SeqCopySequence(o_seqDest, i_seqQiagenCL);
+    }
+    if (i_intScript == 4)
+    {
+        SeqCopySequence(o_seqSource, i_seqTPX065_A);
+        SeqCopySequence(o_seqDest, i_seqQiagenCL);
+    }
+    if (i_intScript == 5)
+    {
+        SeqCopySequence(o_seqSource, i_seqTube2mL);
+        SeqCopySequence(o_seqDest, i_seqTPX02_A);
+    }
+    if (i_intScript == 6)
+    {
+        SeqCopySequence(o_seqSource, i_seqTube2mL);
+        SeqCopySequence(o_seqDest, i_seqTPX065_A);
+    }
+    if (i_intScript == 7)
+    {
+        SeqCopySequence(o_seqSource, i_seqTPX02_A);
+        SeqCopySequence(o_seqDest, i_seqTPX02_B);
+    }
+    if (i_intScript == 8)
+    {
+        SeqCopySequence(o_seqSource, i_seqTPX065_A);
+        SeqCopySequence(o_seqDest, i_seqTPX065_B);
+    }
+    if ((i_intScript < 1) || (i_intScript > 8))
+    {
+        blnOK = 0;
+        Trace("Settings_TubeTransfers ERROR: SelectSequences, script ", i_intScript, " does not exist");
+    }
+    if (blnOK == 1)
+    {
+        o_seqSource.SetCurrentPosition(1);
+        o_seqDest.SetCurrentPosition(1);
+        Trace("Settings_TubeTransfers: script ", i_intScript, " source = ", SeqGetLabwareId(o_seqSource),
+              " (", o_seqSource.GetTotal(), " pos), destination = ", SeqGetLabwareId(o_seqDest),
+              " (", o_seqDest.GetTotal(), " pos)");
+    }
+    return (blnOK);
+}
+
+} // namespace SETTINGS_TUBETRANSFERS_VOL_MASS_FINALVOL
+
+#endif

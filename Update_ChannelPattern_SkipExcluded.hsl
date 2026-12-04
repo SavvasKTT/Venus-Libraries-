@@ -1,0 +1,235 @@
+// =====================================================================
+// Update_ChannelPattern_SkipExcluded.hsl
+// ---------------------------------------------------------------------
+// Made by Savvas
+//
+// WHAT IT IS
+//   Universal helper for steps that go back to the same tubes more than
+//   once (for example 500 uL = 2 x 250 uL, 1000 uL = 4 x 250 uL).
+//   After an aspirate error with Exclude, the step
+//   "Get Channel Exclude State" gives the excluded channels as a text,
+//   e.g. "00010000" = channel 4 excluded (1 = excluded).
+//   This function turns that into the pattern of channels that may still
+//   pipette, e.g. "11101111" (1 = use the channel), and keeps it for the
+//   next aspirates and dispenses of the same loop.
+//   So the excluded tube is not aspirated again and does not give the
+//   same error 2 or 4 times.
+//
+// HOW TO USE (inside one loop of 8 samples)
+//   1. Assignment  t_strActivePattern = "11111111"   (start of the loop)
+//   2. Aspirate / Dispense steps with
+//      Customize > Channel settings > Channel selection as variable
+//      = t_strActivePattern, Channel use = Keep pattern
+//   3. After each Aspirate:
+//      Get Channel Exclude State -> channel pattern into t_strExcludedPattern
+//      UPDATE_CHANNELPATTERN_SKIPEXCLUDED::UpdateActivePattern(
+//          t_strActivePattern, t_strExcludedPattern)
+//      (or, if the step stores all result values in one array:
+//       UpdateActivePatternFromResult(t_strActivePattern, t_arrExcludeResult))
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\
+//
+// NAMING
+//   i_ = input, io_ = changed by the function, str = text, int = whole number
+// =====================================================================
+
+#ifndef __UPDATE_CHANNELPATTERN_SKIPEXCLUDED_HSL__
+#define __UPDATE_CHANNELPATTERN_SKIPEXCLUDED_HSL__ 1
+
+#include "HSLStrLib.hsl"
+
+namespace UPDATE_CHANNELPATTERN_SKIPEXCLUDED {
+
+// ---------------------------------------------------------------------
+// UpdateActivePattern
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Every channel that is excluded now ("1" in i_strExcludedPattern) is
+//   switched off ("0") in io_strActivePattern. Channels that were already
+//   off stay off. The other channels stay on.
+//   It also writes a trace line with the excluded channel numbers.
+//
+// PARAMETERS
+//   io_strActivePattern   (text, changed) channels that may still pipette,
+//                         e.g. t_strActivePattern. Start each loop with
+//                         "11111111". If it is empty, all channels count as on.
+//   i_strExcludedPattern  (input, text) result value 4 of
+//                         "Get Channel Exclude State", e.g. "00010000"
+//
+// RETURNS (number) how many channels are still on (0 to 8).
+//   0 = all 8 tubes of this group failed: skip the next steps of the loop
+//   (an aspirate with "00000000" would give an error).
+//
+// EXAMPLE
+//   io = "11111111", excluded = "00010000"  ->  io = "11101111", returns 7
+//   then excluded = "01000000"              ->  io = "10101111", returns 6
+// ---------------------------------------------------------------------
+function UpdateActivePattern( variable & io_strActivePattern, variable i_strExcludedPattern ) variable
+{
+    variable strActive;     // pattern before the update
+    variable strExcluded;   // excluded pattern from the step
+    variable strNew;        // pattern after the update
+    variable strChar;       // one channel of strActive
+    variable strExChar;     // the same channel in strExcluded
+    variable strList;       // excluded channel numbers, for the trace
+    variable intLen;        // number of channels
+    variable intExLen;      // length of the excluded pattern
+    variable intActive;     // channels still on
+    variable i;             // channel index, 0 = channel 1
+
+    strActive = io_strActivePattern;
+    strExcluded = i_strExcludedPattern;
+    intExLen = StrGetLength(strExcluded);
+    intLen = StrGetLength(strActive);
+
+    // empty start pattern = all channels on, same length as the excluded pattern
+    if (intLen == 0)
+    {
+        strActive = "";
+        i = 0;
+        while (i < intExLen)
+        {
+            strActive = strActive + "1";
+            i = i + 1;
+        }
+        intLen = intExLen;
+    }
+
+    strNew = "";
+    strList = "";
+    intActive = 0;
+    i = 0;
+    while (i < intLen)
+    {
+        strChar = StrMid(strActive, i, 1);
+        strExChar = "0";
+        if (i < intExLen)
+        {
+            strExChar = StrMid(strExcluded, i, 1);
+        }
+        if (strExChar == "1")
+        {
+            strChar = "0";
+            strList = strList + " " + StrIStr(i + 1);
+        }
+        if (strChar == "1")
+        {
+            intActive = intActive + 1;
+        }
+        strNew = strNew + strChar;
+        i = i + 1;
+    }
+
+    io_strActivePattern = strNew;
+    if (strList == "")
+    {
+        strList = " none";
+    }
+    Trace("UpdateActivePattern: excluded now:", strList, " -> channels to use = ", strNew,
+          " (", intActive, " channels)");
+    return (intActive);
+}
+
+
+// ---------------------------------------------------------------------
+// IsChannelPattern (private, used by UpdateActivePatternFromResult)
+// ---------------------------------------------------------------------
+// RETURNS 1 if i_value is a text of only "0" and "1" (at least 1 character),
+//   otherwise 0
+// ---------------------------------------------------------------------
+private function IsChannelPattern( variable i_value ) variable
+{
+    variable strText;   // the value as text
+    variable strChar;   // one character
+    variable strType;   // "s" = text
+    variable intLen;    // length of the text
+    variable i;         // character index
+
+    strType = StrGetType(i_value);
+    if (strType != "s")
+    {
+        return (0);
+    }
+    strText = i_value;
+    intLen = StrGetLength(strText);
+    if (intLen == 0)
+    {
+        return (0);
+    }
+    i = 0;
+    while (i < intLen)
+    {
+        strChar = StrMid(strText, i, 1);
+        if ((strChar != "0") && (strChar != "1"))
+        {
+            return (0);
+        }
+        i = i + 1;
+    }
+    return (1);
+}
+
+// ---------------------------------------------------------------------
+// UpdateActivePatternFromResult
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Same as UpdateActivePattern, but takes ALL the result values of the
+//   step "Get Channel Exclude State" as one array (if the step dialog only
+//   lets you store the results in an array, not result value 4 alone).
+//   General step result format (VENUS help):
+//     result value 1 = device name  (array element 0)
+//     result value 2 = step name    (array element 1)
+//     result value 3 = error flag and block data (array element 2)
+//     result value 4 = channel pattern, e.g. "00010000" (array element 3)
+//   The function takes element 3. If that is not a pattern of 0 and 1, it
+//   looks for the first element that is one, and traces what it used.
+//
+// PARAMETERS
+//   io_strActivePattern  (text, changed) as in UpdateActivePattern
+//   i_arrResult[]        (input, array) all result values of the step,
+//                        e.g. t_arrExcludeResult
+//
+// RETURNS (number) channels still on (0 to 8), or -1 if no channel pattern
+//   was found in the array (then io_strActivePattern is not changed)
+// ---------------------------------------------------------------------
+function UpdateActivePatternFromResult( variable & io_strActivePattern, variable & i_arrResult[] ) variable
+{
+    variable strPattern;   // the channel pattern found in the array
+    variable intIndex;     // array element that is checked
+    variable intSize;      // number of elements in the array
+    variable intFound;     // element where the pattern was found, -1 = none
+
+    intSize = i_arrResult.GetSize();
+    intFound = -1;
+    if (intSize > 3)
+    {
+        strPattern = i_arrResult.GetAt(3);
+        if (IsChannelPattern(strPattern) == 1)
+        {
+            intFound = 3;
+        }
+    }
+    intIndex = 0;
+    while ((intFound == -1) && (intIndex < intSize))
+    {
+        strPattern = i_arrResult.GetAt(intIndex);
+        if (IsChannelPattern(strPattern) == 1)
+        {
+            intFound = intIndex;
+        }
+        intIndex = intIndex + 1;
+    }
+    if (intFound == -1)
+    {
+        Trace("UpdateActivePatternFromResult ERROR: no channel pattern (0 and 1) in the ", intSize,
+              " result values. Pattern not changed.");
+        return (-1);
+    }
+    Trace("UpdateActivePatternFromResult: result value ", intFound + 1, " = ", strPattern);
+    return (UpdateActivePattern(io_strActivePattern, strPattern));
+}
+
+} // namespace UPDATE_CHANNELPATTERN_SKIPEXCLUDED
+
+#endif

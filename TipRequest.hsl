@@ -1,0 +1,309 @@
+// =====================================================================
+// TipRequest.hsl
+// ---------------------------------------------------------------------
+// Made by Savvas
+//
+// WHAT IT IS
+//   HSL library that builds the 2 lists for Hamilton's tip edit dialog
+//   TIPMANAGEMENTLIBRARY::Edit_ShowTipEditDialogMultipleSequences:
+//     list 1 = tip counter names        e.g. "Tips 50ul filter"
+//     list 2 = minimum tips needed      e.g. 66
+//   Only tip types that are really needed (more than 0 tips) are added,
+//   so the operator sees only the tips of this run.
+//   It also makes the list of counter names for
+//   LOADCARRIER_CONTROLLER::LoadTipCarrierByTipCounterNames.
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\TipRequest.hsl
+//   It uses NormPool.hsl (same folder) for FromNormalization.
+//
+// FUNCTIONS
+//   SetCounterNames    makes the counter name list for loading (up to 3 names)
+//   Clear              empties the 2 dialog lists
+//   Add                adds tips for one counter (adds up if the name is already there)
+//   AddBlock           adds the tips of one pipetting block with a FIXED number
+//                      of transfers (no worklist), e.g. 40 samples x 20 uL
+//   FromNormalization  everything for a NormPool run in ONE step: water and
+//                      sample blocks, 50 uL and 300 uL tips
+//   GetTips            how many tips the lists ask for one counter name
+//
+// TYPICAL METHOD (4 steps, after CalcNormalization)
+//   1. TIPREQUEST::SetCounterNames(t_arrTipCounterNames, t_strTipCounter50,
+//                                  t_strTipCounter300, t_strTipCounter1000)
+//   2. TIPREQUEST::FromNormalization(arrDiluentVol, arrSampleVol, arrStatus,
+//          t_strTipCounter50, t_strTipCounter300, 0,
+//          t_arrTipEditNames, t_arrTipEditCounts)          -> total tips
+//   3. LOADCARRIER_CONTROLLER::LoadTipCarrierByTipCounterNames(ML_STAR,
+//          t_arrTipCounterNames, 1)
+//   4. TIPMANAGEMENTLIBRARY::Edit_ShowTipEditDialogMultipleSequences(ML_STAR,
+//          t_arrTipEditNames, t_arrTipEditCounts, 0)
+//
+// NAMING
+//   i_ = input, o_ = output (filled by the function), io_ = both
+//   arr = array, str = text, int = whole number, bln = 1 or 0
+// =====================================================================
+
+#ifndef __TIPREQUEST_HSL__
+#define __TIPREQUEST_HSL__ 1
+
+#include "NormPool.hsl"
+
+namespace TIPREQUEST {
+
+// ---------------------------------------------------------------------
+// SetCounterNames
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Makes the list of tip counter names for
+//   LOADCARRIER_CONTROLLER::LoadTipCarrierByTipCounterNames and
+//   UnloadTipCarrierByTipCounterNames (replaces 4 Array steps).
+//
+// PARAMETERS
+//   o_arrNames  (output, array) the list, cleared first.
+//                               Example: t_arrTipCounterNames
+//   i_strName1  (input, text)   first counter name,  e.g. t_strTipCounter50
+//   i_strName2  (input, text)   second counter name, e.g. t_strTipCounter300
+//   i_strName3  (input, text)   third counter name,  e.g. t_strTipCounter1000
+//                               Pass "" for a name you do not need.
+//
+// RETURNS (number) how many names are in the list
+// ---------------------------------------------------------------------
+function SetCounterNames( variable & o_arrNames[], variable i_strName1,
+                          variable i_strName2, variable i_strName3 ) variable
+{
+    o_arrNames.SetSize(0);
+    if (i_strName1 != "")
+    {
+        o_arrNames.AddAsLast(i_strName1);
+    }
+    if (i_strName2 != "")
+    {
+        o_arrNames.AddAsLast(i_strName2);
+    }
+    if (i_strName3 != "")
+    {
+        o_arrNames.AddAsLast(i_strName3);
+    }
+    Trace("TipRequest: counter names for loading = ", o_arrNames.GetSize());
+    return (o_arrNames.GetSize());
+}
+
+// ---------------------------------------------------------------------
+// Clear
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Empties the 2 dialog lists. Use it before Add / AddBlock.
+//   (FromNormalization clears them by itself.)
+//
+// PARAMETERS
+//   o_arrNames   (output, array) e.g. t_arrTipEditNames
+//   o_arrCounts  (output, array) e.g. t_arrTipEditCounts
+//
+// RETURNS (number) 0
+// ---------------------------------------------------------------------
+function Clear( variable & o_arrNames[], variable & o_arrCounts[] ) variable
+{
+    o_arrNames.SetSize(0);
+    o_arrCounts.SetSize(0);
+    return (0);
+}
+
+// ---------------------------------------------------------------------
+// GetTips
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   How many tips the lists ask for one counter name.
+//
+// PARAMETERS
+//   i_arrNames       (input, array) e.g. t_arrTipEditNames
+//   i_arrCounts      (input, array) e.g. t_arrTipEditCounts
+//   i_strCounterName (input, text)  e.g. t_strTipCounter50
+//
+// RETURNS (number) tips requested, 0 if the name is not in the list
+// ---------------------------------------------------------------------
+function GetTips( variable & i_arrNames[], variable & i_arrCounts[], variable i_strCounterName ) variable
+{
+    variable intI;
+    variable varName;
+
+    intI = 0;
+    while (intI < i_arrNames.GetSize())
+    {
+        varName = i_arrNames.GetAt(intI);
+        if (varName == i_strCounterName)
+        {
+            return (i_arrCounts.GetAt(intI));
+        }
+        intI = intI + 1;
+    }
+    return (0);
+}
+
+// ---------------------------------------------------------------------
+// Add
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Adds tips for one tip counter to the 2 dialog lists.
+//   - 0 tips or less: nothing is added (tip type not shown in the dialog)
+//   - name already in the list: the tips are added to its number
+//   - new name: name and tips are added at the end
+//
+// PARAMETERS
+//   io_arrNames      (input/output, array) e.g. t_arrTipEditNames
+//   io_arrCounts     (input/output, array) e.g. t_arrTipEditCounts
+//   i_strCounterName (input, text)   e.g. t_strTipCounter50
+//   i_intTips        (input, number) tips to add, e.g. 16
+//
+// RETURNS (number) tips now requested for this counter name
+// ---------------------------------------------------------------------
+function Add( variable & io_arrNames[], variable & io_arrCounts[],
+              variable i_strCounterName, variable i_intTips ) variable
+{
+    variable intI;
+    variable varName;
+    variable intNew;
+
+    if (i_intTips <= 0)
+    {
+        return (GetTips(io_arrNames, io_arrCounts, i_strCounterName));
+    }
+
+    intI = 0;
+    while (intI < io_arrNames.GetSize())
+    {
+        varName = io_arrNames.GetAt(intI);
+        if (varName == i_strCounterName)
+        {
+            intNew = io_arrCounts.GetAt(intI) + i_intTips;
+            io_arrCounts.SetAt(intI, intNew);
+            Trace("TipRequest: ", i_strCounterName, " + ", i_intTips, " = ", intNew, " tips");
+            return (intNew);
+        }
+        intI = intI + 1;
+    }
+
+    io_arrNames.AddAsLast(i_strCounterName);
+    io_arrCounts.AddAsLast(i_intTips);
+    Trace("TipRequest: ", i_strCounterName, " = ", i_intTips, " tips");
+    return (i_intTips);
+}
+
+// ---------------------------------------------------------------------
+// AddBlock
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Adds the tips of one pipetting block with a FIXED number of
+//   transfers (no worklist), e.g. "40 samples x 20 uL with new tips".
+//
+// PARAMETERS
+//   io_arrNames      (input/output, array) e.g. t_arrTipEditNames
+//   io_arrCounts     (input/output, array) e.g. t_arrTipEditCounts
+//   i_strCounterName (input, text)   e.g. t_strTipCounter50
+//   i_intTransfers   (input, number) transfers in the block, e.g. 40
+//   i_blnNewTipEach  (input, 1 or 0) 1 = new tip for every transfer
+//                                    0 = one set of tips for the whole block
+//                                        (8 tips, or fewer if fewer transfers)
+//                                    Same as the "tip exchange" value of
+//                                    the pipetting step.
+//   i_intChannels    (input, number) channels, normally 8
+//
+// RETURNS (number) tips added for this block
+//
+// EXAMPLE
+//   AddBlock(names, counts, t_strTipCounter50, 16, 1, 8)  -> adds 16
+//   AddBlock(names, counts, t_strTipCounter300, 96, 0, 8) -> adds 8
+// ---------------------------------------------------------------------
+function AddBlock( variable & io_arrNames[], variable & io_arrCounts[],
+                   variable i_strCounterName, variable i_intTransfers,
+                   variable i_blnNewTipEach, variable i_intChannels ) variable
+{
+    variable intTips;
+
+    intTips = i_intTransfers;
+    if (i_blnNewTipEach != 1)
+    {
+        if (intTips > i_intChannels)
+        {
+            intTips = i_intChannels;
+        }
+    }
+    if (intTips < 0)
+    {
+        intTips = 0;
+    }
+    Add(io_arrNames, io_arrCounts, i_strCounterName, intTips);
+    return (intTips);
+}
+
+// ---------------------------------------------------------------------
+// FromNormalization
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   ONE step for a NormPool normalization run: counts the tips of the
+//   water block (same tips for the whole block) and the sample block
+//   (new tip for every sample), for 50 uL tips (0 to 50 uL) and 300 uL
+//   tips (50 to 300 uL), and fills the 2 dialog lists.
+//   Use it right after NORMPOOL::CalcNormalization.
+//
+// PARAMETERS
+//   i_arrDiluentVol    (input, array)  from CalcNormalization, e.g. arrDiluentVol
+//   i_arrSampleVol     (input, array)  from CalcNormalization, e.g. arrSampleVol
+//   i_arrStatus        (input, array)  from CalcNormalization, e.g. arrStatus
+//   i_strCounter50     (input, text)   50 uL tip counter, e.g. t_strTipCounter50
+//   i_strCounter300    (input, text)   300 uL tip counter, e.g. t_strTipCounter300
+//   i_intExtraTips50   (input, number) extra 50 uL tips for other steps of
+//                                      the method (0 = none). Example: 16
+//   o_arrNames         (output, array) dialog names,  e.g. t_arrTipEditNames
+//   o_arrCounts        (output, array) dialog counts, e.g. t_arrTipEditCounts
+//
+// RETURNS (number) total tips requested (all tip types)
+//
+// EXAMPLE (PipCtrl test, 42 samples OK, all volumes below 50 uL)
+//   water 8 + sample 42 + extra 16 = 66 x 50 uL tips, 0 x 300 uL
+//   -> o_arrNames = "Tips 50ul filter", o_arrCounts = 66
+//
+// NOTE
+//   Pre-dilution blocks are NOT counted here. If a method uses
+//   pre-dilution, add them with NORMPOOL::CountTips + TIPREQUEST::Add.
+// ---------------------------------------------------------------------
+function FromNormalization( variable & i_arrDiluentVol[], variable & i_arrSampleVol[],
+                            variable & i_arrStatus[],
+                            variable i_strCounter50, variable i_strCounter300,
+                            variable i_intExtraTips50,
+                            variable & o_arrNames[], variable & o_arrCounts[] ) variable
+{
+    variable intTips;
+    variable intTotal;
+    variable intI;
+
+    Clear(o_arrNames, o_arrCounts);
+
+    // 50 uL tips: water (same tips) + sample (new tip each) + extra
+    intTips = NORMPOOL::CountTips(i_arrDiluentVol, i_arrStatus, 0, 50, 0, 8);
+    Add(o_arrNames, o_arrCounts, i_strCounter50, intTips);
+    intTips = NORMPOOL::CountTips(i_arrSampleVol, i_arrStatus, 0, 50, 1, 8);
+    Add(o_arrNames, o_arrCounts, i_strCounter50, intTips);
+    Add(o_arrNames, o_arrCounts, i_strCounter50, i_intExtraTips50);
+
+    // 300 uL tips: water (same tips) + sample (new tip each)
+    intTips = NORMPOOL::CountTips(i_arrDiluentVol, i_arrStatus, 50, 300, 0, 8);
+    Add(o_arrNames, o_arrCounts, i_strCounter300, intTips);
+    intTips = NORMPOOL::CountTips(i_arrSampleVol, i_arrStatus, 50, 300, 1, 8);
+    Add(o_arrNames, o_arrCounts, i_strCounter300, intTips);
+
+    // total
+    intTotal = 0;
+    intI = 0;
+    while (intI < o_arrCounts.GetSize())
+    {
+        intTotal = intTotal + o_arrCounts.GetAt(intI);
+        Trace("TipRequest: dialog line ", intI + 1, ": ", o_arrNames.GetAt(intI), " = ", o_arrCounts.GetAt(intI), " tips");
+        intI = intI + 1;
+    }
+    Trace("TipRequest: total tips requested = ", intTotal);
+    return (intTotal);
+}
+
+} // namespace TIPREQUEST
+
+#endif

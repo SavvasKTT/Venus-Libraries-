@@ -1,0 +1,1872 @@
+// =====================================================================
+// NormPool.hsl
+// ---------------------------------------------------------------------
+// WHAT IT IS
+//   HSL library for a "worklist -> normalize -> pool" method WITHOUT a
+//   reader (no FluorEye). It does all the calculations and builds the
+//   sequences + volume arrays; the method only pipettes them with normal
+//   Aspirate / Dispense steps.
+//
+//   Difference to Hamilton's FluorEye method: samples that would need
+//   LESS than the minimum volume (e.g. 2 uL) are NOT excluded. They are
+//   PRE-DILUTED automatically in a pre-dilution plate, so no transfer is
+//   ever below the minimum.
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\NormPool.hsl
+//
+// WORKLIST (CSV with ";" or "," / or Excel .xls with sheet "Sheet1")
+//   CSV numbers may use "." or "," as decimal mark, the delimiter is
+//   detected automatically when i_strCsvDelimiter is "" (recommended).
+//   Pool_Well and Pool_SampleVolume columns are optional.
+//   One row per sample. Column names in the first row (any order, extra
+//   columns are ignored). Same names as Hamilton's FluorEye worklists,
+//   plus the two pool columns:
+//     Sample_ID                 text   e.g. Sample1
+//     Sample_Position           text   well in the SOURCE plate, e.g. A1
+//     Target_Well               text   well in the NORMALIZATION plate, e.g. A1
+//     Sample_Concentration      number measured concentration (e.g. ng/uL)
+//     Original_SampleVolume     number uL available in the source well
+//     Final_SampleVolume        number uL wanted in the normalization well
+//     Final_SampleConcentration number wanted concentration (same unit)
+//     Pool_Well                 text   well in the POOL plate, e.g. A1
+//                                      (empty = this sample is not pooled)
+//     Pool_SampleVolume         number uL of the normalized sample that
+//                                      goes into the pool (0 = not pooled)
+//
+// SHORT CSV (for simple dilution scripts, e.g. "X uL for 1200 ng +
+// water to 80 uL"): only Sample_ID ; Sample_Position ; Sample_Concentration
+// -> use ReadSampleList + FillArray instead of ReadWorklist (see below).
+//
+// TUBE CARRIER -> 96 RACK: MapToWells turns "1".."96" into "A1".."H12".
+//
+// THE STEPS IN THE METHOD (see notes above each function)
+//   1. ReadWorklist           file -> arrays
+//   2. CalcNormalization      volumes, pre-dilution, status per sample
+//   3. CalcPooling            pool volumes, pool totals, status
+//   4. ShowSummary            dialog: OK / pre-diluted / excluded / pools
+//   5. BuildTransfer ...      sequences + volume arrays for the steps
+//   6. Pipetting (VENUS steps, volume from array):
+//        a. diluent -> pre-dilution plate      (only pre-diluted samples)
+//        b. sample  -> pre-dilution plate, mix
+//        c. diluent -> normalization plate
+//        d. sample (source OR pre-dilution well) -> normalization plate, mix
+//        e. normalized sample -> pool plate, mix
+//   7. WriteReport            CSV with every volume and status
+//
+// PRE-DILUTION RULE (only when the direct volume < i_fltMinVolume)
+//   direct volume  Vs = FinalVolume x FinalConc / SampleConc
+//   factor         DF = Vs needed "after"  / Vs, rounded UP to a whole number
+//   pre-dil well   sample = (Vs x DF + dead volume) / DF  (at least min volume)
+//                  diluent = sample x (DF - 1)
+//   normalization  takes Vs x DF from the pre-dilution well
+//   The pre-dilution well has the SAME position as Target_Well, on the
+//   pre-dilution plate.
+//   Example 500 ng/uL -> 7.5 ng/uL in 50 uL: direct 0.75 uL -> x7 ->
+//   pre-dil 2.2 uL + 13.2 uL, then 5.3 uL + 44.7 uL diluent.
+//
+// NAMING
+//   i_ = input, o_ = output (filled by the function)
+//   arr = array, seq = sequence, str = text, int/flt = number
+//   Status texts that start with "OK" = sample is processed.
+//   Numbers count from 1. Volumes are rounded to 0.1 uL.
+// =====================================================================
+
+#ifndef __NORMPOOL_HSL__
+#define __NORMPOOL_HSL__ 1
+
+#include "HSLSeqLib.hsl"
+#include "HSLStrLib.hsl"
+#include "HSLMthLib.hsl"
+
+namespace NORMPOOL {
+
+// ---------------------------------------------------------------------
+// IsOK   (private helper)  1 if a status text starts with "OK"
+// ---------------------------------------------------------------------
+private function IsOK( variable i_strStatus ) variable
+{
+    variable strStatus;
+    strStatus = i_strStatus;
+    if (StrLeft(strStatus, 2) == "OK")
+    {
+        return (1);
+    }
+    return (0);
+}
+
+// ---------------------------------------------------------------------
+// Round1   (private helper)  round to 0.1
+// ---------------------------------------------------------------------
+private function Round1( variable i_fltValue ) variable
+{
+    return (MthRound(i_fltValue, 1));
+}
+
+// ---------------------------------------------------------------------
+// AddPosition   (private helper)
+//   Adds ONE position of io_seqAll to o_seq.
+//   i_strPos = a NUMBER ("1", "5", "96"): the n-th position of the whole
+//              sequence, counted across carriers/plates (tubes on 3
+//              carriers = 1 .. 96)
+//   i_strPos = a WELL NAME ("A1"): that well on the FIRST labware of
+//              the sequence (one plate)
+//   SeqAdd needs variables (not expressions), so ids are copied first.
+//   Returns 1 = added, 0 = position does not exist (trace shows it).
+// ---------------------------------------------------------------------
+private function AddPosition( sequence & io_seqAll, variable i_strPos, sequence & o_seq ) variable
+{
+    variable strPos;
+    variable strFirst;
+    variable strLabwareId;
+    variable strPositionId;
+    variable intIndex;
+    variable intTotal;
+
+    strPos = i_strPos;
+    strFirst = StrLeft(strPos, 1);
+    intTotal = io_seqAll.GetTotal();
+    if (intTotal < 1)
+    {
+        Trace("NormPool ERROR: sequence is empty");
+        return (0);
+    }
+    io_seqAll.SetMax(intTotal);
+
+    if (StrIsDigit(strFirst))
+    {
+        intIndex = StrIVal(strPos);
+        if ((intIndex < 1) || (intIndex > intTotal))
+        {
+            Trace("NormPool ERROR: position ", strPos, " does not exist (sequence has ", intTotal, " positions)");
+            return (0);
+        }
+        io_seqAll.SetCurrentPosition(intIndex);
+        strLabwareId = SeqGetLabwareId(io_seqAll);
+        strPositionId = SeqGetPositionId(io_seqAll);
+    }
+    else
+    {
+        io_seqAll.SetCurrentPosition(1);
+        strLabwareId = SeqGetLabwareId(io_seqAll);
+        strPositionId = strPos;
+    }
+    SeqAdd(o_seq, strLabwareId, strPositionId);
+    return (1);
+}
+
+// ---------------------------------------------------------------------
+// CSV helpers (private). CSV files are read LINE BY LINE as plain text
+// (not through the Windows text driver), so the result does not depend
+// on the Windows regional settings:
+//   - numbers may use "." or "," as decimal mark (65.56 or 65,56)
+//   - text stays text (S1 stays S1)
+//   - the delimiter (";" or ",") is detected from the header line
+//   Not supported: thousands separators (1.234,5) and delimiters
+//   inside quotes.
+// ---------------------------------------------------------------------
+
+// TrimCell: removes spaces, tabs and double quotes at both ends
+private function TrimCell( variable i_strText ) variable
+{
+    string   strText;
+    variable strChar;
+    variable intLen;
+    variable blnGo;
+
+    strText = i_strText;
+    blnGo = 1;
+    while (blnGo == 1)
+    {
+        intLen = strText.GetLength();
+        if (intLen == 0)
+        {
+            blnGo = 0;
+        }
+        else
+        {
+            strChar = strText.Left(1);
+            if ((strChar == " ") || (strChar == "\"") || (strChar == "\t"))
+            {
+                strText = strText.Mid(1, intLen - 1);
+            }
+            else
+            {
+                blnGo = 0;
+            }
+        }
+    }
+    blnGo = 1;
+    while (blnGo == 1)
+    {
+        intLen = strText.GetLength();
+        if (intLen == 0)
+        {
+            blnGo = 0;
+        }
+        else
+        {
+            strChar = strText.Right(1);
+            if ((strChar == " ") || (strChar == "\"") || (strChar == "\t") || (strChar == "\r"))
+            {
+                strText = strText.Left(intLen - 1);
+            }
+            else
+            {
+                blnGo = 0;
+            }
+        }
+    }
+    return (strText);
+}
+
+// SplitLine: one CSV line -> array of trimmed cells
+private function SplitLine( variable i_strLine, variable i_strDelimiter, variable & o_arrParts[] ) variable
+{
+    string   strRest;
+    string   strDelim;
+    variable intPos;
+    variable intLen;
+
+    o_arrParts.SetSize(0);
+    strRest = i_strLine;
+    strDelim = i_strDelimiter;
+    intPos = strRest.Find(strDelim);
+    while (intPos >= 0)
+    {
+        o_arrParts.AddAsLast(TrimCell(strRest.Left(intPos)));
+        intLen = strRest.GetLength();
+        strRest = strRest.Mid(intPos + 1, intLen - intPos - 1);
+        intPos = strRest.Find(strDelim);
+    }
+    o_arrParts.AddAsLast(TrimCell(strRest));
+    return (o_arrParts.GetSize());
+}
+
+// ParseNumber: "65.56", "65,56", " 7.5 ", "-3" -> number. Empty -> 0.
+private function ParseNumber( variable i_strText ) variable
+{
+    string   strText;
+    variable strChar;
+    variable intLen;
+    variable intI;
+    variable intDigit;
+    variable fltResult;
+    variable fltScale;
+    variable blnFraction;
+    variable blnNegative;
+
+    strText = TrimCell(i_strText);
+    intLen = strText.GetLength();
+    fltResult = 0.0;
+    fltScale = 0.1;
+    blnFraction = 0;
+    blnNegative = 0;
+
+    intI = 0;
+    while (intI < intLen)
+    {
+        strChar = strText.Mid(intI, 1);
+        if (StrIsDigit(strChar))
+        {
+            intDigit = StrIVal(strChar);
+            if (blnFraction == 0)
+            {
+                fltResult = fltResult * 10 + intDigit;
+            }
+            else
+            {
+                fltResult = fltResult + intDigit * fltScale;
+                fltScale = fltScale / 10;
+            }
+        }
+        else
+        {
+            if ((strChar == ".") || (strChar == ","))
+            {
+                blnFraction = 1;
+            }
+            else
+            {
+                if ((strChar == "-") && (intI == 0))
+                {
+                    blnNegative = 1;
+                }
+            }
+        }
+        intI = intI + 1;
+    }
+    if (blnNegative == 1)
+    {
+        fltResult = 0 - fltResult;
+    }
+    return (fltResult);
+}
+
+// VolText: volume as short text with 1 decimal, e.g. 100 -> "100", 13.25 -> "13.3"
+// (FStr would show "100.0000")
+private function VolText( variable i_fltValue ) variable
+{
+    string   strNum;
+    variable strDigits;
+    variable strWhole;
+    variable strDec;
+    variable intLen;
+    variable intCut;
+
+    strNum = FStr(MthRound(i_fltValue * 10, 0));   // 13.25 -> "133.0000" or "133,0000"
+    intCut = strNum.Find(".");
+    if (intCut < 0)
+    {
+        intCut = strNum.Find(",");
+    }
+    if (intCut >= 0)
+    {
+        strNum = strNum.Left(intCut);               // "133"
+    }
+    intLen = strNum.GetLength();
+    strWhole = "0";
+    if (intLen > 1)
+    {
+        strWhole = strNum.Left(intLen - 1);         // "13"
+    }
+    strDec = strNum.Right(1);                       // "3"
+    if (strDec == "0")
+    {
+        return (strWhole);
+    }
+    return (strWhole + "." + strDec);
+}
+
+// FindColumn: index of a column name in the header, -1 if missing
+// (also finds the first name when Excel put invisible characters before it)
+private function FindColumn( variable & i_arrHeader[], variable i_strName ) variable
+{
+    string   strHeader;
+    string   strName;
+    variable varHeader;
+    variable intI;
+
+    strName = i_strName;
+    intI = 0;
+    while (intI < i_arrHeader.GetSize())
+    {
+        strHeader = i_arrHeader.GetAt(intI);
+        varHeader = i_arrHeader.GetAt(intI);    // "==" needs "variable" type, not "string"
+        if (varHeader == i_strName)
+        {
+            return (intI);
+        }
+        if ((strHeader.Find(strName) >= 0) && ((strHeader.GetLength() - strName.GetLength()) <= 3))
+        {
+            return (intI);
+        }
+        intI = intI + 1;
+    }
+    return (-1);
+}
+
+// ReadCsvTable: whole CSV -> header array + all cells (row by row)
+// cell of row R (from 0), column C (from 0) = o_arrCells[R * o_intColumns + C]
+// returns number of data rows, -1 = cannot read (o_strMessage says why)
+private function ReadCsvTable( variable i_strFilePath, variable i_strDelimiter,
+                               variable & o_arrHeader[], variable & o_arrCells[],
+                               variable & o_intColumns, variable & o_strMessage ) variable
+{
+    file     hdlFile;
+    string   strLine;
+    variable strDelim;
+    variable arrParts[];
+    variable intRows;
+    variable intC;
+    variable intFilled;
+    variable blnHeader;
+
+    o_arrHeader.SetSize(0);
+    o_arrCells.SetSize(0);
+    o_intColumns = 0;
+    o_strMessage = "";
+    intRows = 0;
+    blnHeader = 1;
+    strDelim = i_strDelimiter;
+
+    onerror goto errCsvRead;
+    err.Clear();
+    hdlFile.SetDelimiter(hslAsciiText);     // plain text lines: no Windows text driver,
+                                            // so the Windows decimal setting does not matter
+    hdlFile.Open(i_strFilePath, hslRead);   // an open error jumps to errCsvRead
+    {
+        while (hdlFile.Eof() == 0)
+        {
+            strLine = hdlFile.ReadString();
+            if (TrimCell(strLine) != "")
+            {
+                if (blnHeader == 1)
+                {
+                    if (strDelim == "")
+                    {
+                        strDelim = ",";
+                        if (strLine.Find(";") >= 0)
+                        {
+                            strDelim = ";";
+                        }
+                    }
+                    o_intColumns = SplitLine(strLine, strDelim, o_arrHeader);
+                    blnHeader = 0;
+                }
+                else
+                {
+                    SplitLine(strLine, strDelim, arrParts);
+                    intFilled = 0;
+                    intC = 0;
+                    while (intC < arrParts.GetSize())
+                    {
+                        if (arrParts.GetAt(intC) != "")
+                        {
+                            intFilled = intFilled + 1;
+                        }
+                        intC = intC + 1;
+                    }
+                    if (intFilled > 0)
+                    {
+                        intC = 0;
+                        while (intC < o_intColumns)
+                        {
+                            if (intC < arrParts.GetSize())
+                            {
+                                o_arrCells.AddAsLast(arrParts.GetAt(intC));
+                            }
+                            else
+                            {
+                                o_arrCells.AddAsLast("");
+                            }
+                            intC = intC + 1;
+                        }
+                        intRows = intRows + 1;
+                    }
+                }
+            }
+        }
+        hdlFile.Close();
+    }
+    errCsvRead : {}
+    onerror goto 0;
+    if (err.GetId() != 0)
+    {
+        o_strMessage = "Cannot read the file: " + i_strFilePath;
+    }
+    if (o_strMessage != "")
+    {
+        Trace("NormPool ERROR ", o_strMessage);
+        return (-1);
+    }
+    Trace("NormPool: CSV read, delimiter [", strDelim, "], columns ", o_intColumns, ", rows ", intRows);
+    return (intRows);
+}
+
+// CellText / CellNumber: one cell of the table, "" / 0 when the column is missing
+private function CellText( variable & i_arrCells[], variable i_intColumns, variable i_intRow, variable i_intCol ) variable
+{
+    if (i_intCol < 0)
+    {
+        return ("");
+    }
+    return (i_arrCells.GetAt(i_intRow * i_intColumns + i_intCol));
+}
+
+private function CellNumber( variable & i_arrCells[], variable i_intColumns, variable i_intRow, variable i_intCol ) variable
+{
+    if (i_intCol < 0)
+    {
+        return (0);
+    }
+    return (ParseNumber(i_arrCells.GetAt(i_intRow * i_intColumns + i_intCol)));
+}
+
+// ---------------------------------------------------------------------
+// ReadWorklist
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Reads the worklist file (columns: see top of this file) into arrays,
+//   one array element per sample row, in the order of the file.
+//
+// PARAMETERS
+//   i_strFilePath      (input, text)  full path of the .csv or .xls file
+//   i_strCsvDelimiter  (input, text)  "" = detect automatically (recommended),
+//                                     or ";" / "," (ignored for .xls)
+//   o_arrSampleID ... o_arrPoolVol (outputs, arrays) one per column:
+//     o_arrSampleID, o_arrSourcePos, o_arrNormWell, o_arrConc,
+//     o_arrOrigVol, o_arrFinalVol, o_arrFinalConc, o_arrPoolWell,
+//     o_arrPoolVol
+//   o_strMessage       (output, text)  "" if OK, otherwise what went wrong
+//
+// RETURNS (number)
+//   number of samples read,  -1 = file could not be opened / read
+//
+// NOTES
+//   Empty number cells: put 0 (e.g. Pool_SampleVolume 0 = not pooled).
+//   Rows without Sample_Position are skipped.
+// ---------------------------------------------------------------------
+function ReadWorklist( variable i_strFilePath, variable i_strCsvDelimiter,
+                       variable & o_arrSampleID[], variable & o_arrSourcePos[], variable & o_arrNormWell[],
+                       variable & o_arrConc[], variable & o_arrOrigVol[], variable & o_arrFinalVol[],
+                       variable & o_arrFinalConc[], variable & o_arrPoolWell[], variable & o_arrPoolVol[],
+                       variable & o_strMessage ) variable
+{
+    file     hdlFile;
+    variable strID;
+    variable strSource;
+    variable strNorm;
+    variable fltConc;
+    variable fltOrig;
+    variable fltFinalVol;
+    variable fltFinalConc;
+    variable strPool;
+    variable fltPoolVol;
+    variable strPath;
+    variable strExt;
+    variable strOpenName;
+    variable intCount;
+    variable arrHeader[];
+    variable arrCells[];
+    variable intCols;
+    variable intRows;
+    variable intR;
+    variable colID;
+    variable colSource;
+    variable colNorm;
+    variable colConc;
+    variable colOrig;
+    variable colFinVol;
+    variable colFinConc;
+    variable colPool;
+    variable colPoolVol;
+
+    o_arrSampleID.SetSize(0);
+    o_arrSourcePos.SetSize(0);
+    o_arrNormWell.SetSize(0);
+    o_arrConc.SetSize(0);
+    o_arrOrigVol.SetSize(0);
+    o_arrFinalVol.SetSize(0);
+    o_arrFinalConc.SetSize(0);
+    o_arrPoolWell.SetSize(0);
+    o_arrPoolVol.SetSize(0);
+    o_strMessage = "";
+    intCount = 0;
+
+    // file type from the extension
+    strPath = i_strFilePath;
+    strExt = StrRight(strPath, 4);          // HSLStrLib needs variables, not
+    strExt = StrMakeLowerCopy(strExt);      // expressions, as text parameters
+    if (strExt == ".csv")
+    {
+        // CSV: read as plain text (independent of Windows decimal settings)
+        intRows = ReadCsvTable(i_strFilePath, i_strCsvDelimiter, arrHeader, arrCells, intCols, o_strMessage);
+        if (intRows < 0)
+        {
+            return (-1);
+        }
+        colID      = FindColumn(arrHeader, "Sample_ID");
+        colSource  = FindColumn(arrHeader, "Sample_Position");
+        colNorm    = FindColumn(arrHeader, "Target_Well");
+        colConc    = FindColumn(arrHeader, "Sample_Concentration");
+        colOrig    = FindColumn(arrHeader, "Original_SampleVolume");
+        colFinVol  = FindColumn(arrHeader, "Final_SampleVolume");
+        colFinConc = FindColumn(arrHeader, "Final_SampleConcentration");
+        colPool    = FindColumn(arrHeader, "Pool_Well");            // optional
+        colPoolVol = FindColumn(arrHeader, "Pool_SampleVolume");    // optional
+        if ((colSource < 0) || (colNorm < 0) || (colConc < 0) || (colOrig < 0) || (colFinVol < 0) || (colFinConc < 0))
+        {
+            o_strMessage = "Worklist is missing a column. Needed: Sample_Position, Target_Well, Sample_Concentration, "
+                         + "Original_SampleVolume, Final_SampleVolume, Final_SampleConcentration";
+            Trace("NormPool ERROR ", o_strMessage);
+            return (-1);
+        }
+        intR = 0;
+        while (intR < intRows)
+        {
+            strSource = CellText(arrCells, intCols, intR, colSource);
+            if (strSource != "")
+            {
+                o_arrSampleID.AddAsLast(CellText(arrCells, intCols, intR, colID));
+                o_arrSourcePos.AddAsLast(strSource);
+                o_arrNormWell.AddAsLast(CellText(arrCells, intCols, intR, colNorm));
+                o_arrConc.AddAsLast(CellNumber(arrCells, intCols, intR, colConc));
+                o_arrOrigVol.AddAsLast(CellNumber(arrCells, intCols, intR, colOrig));
+                o_arrFinalVol.AddAsLast(CellNumber(arrCells, intCols, intR, colFinVol));
+                o_arrFinalConc.AddAsLast(CellNumber(arrCells, intCols, intR, colFinConc));
+                o_arrPoolWell.AddAsLast(CellText(arrCells, intCols, intR, colPool));
+                o_arrPoolVol.AddAsLast(CellNumber(arrCells, intCols, intR, colPoolVol));
+                intCount = intCount + 1;
+            }
+            intR = intR + 1;
+        }
+        Trace("NormPool: worklist read, samples = ", intCount, "  (", i_strFilePath, ")");
+        return (intCount);
+    }
+    else
+    {
+        if ((strExt == ".xls") || (strExt == "xlsx"))
+        {
+            strOpenName = i_strFilePath + " " + "Sheet1$";
+        }
+        else
+        {
+            o_strMessage = "Worklist must be .csv or .xls: " + i_strFilePath;
+            Trace("NormPool ERROR ", o_strMessage);
+            return (-1);
+        }
+    }
+
+    onerror goto errOpen;
+    err.Clear();
+    hdlFile.AddField("Sample_ID", strID, hslString, 255);
+    hdlFile.AddField("Sample_Position", strSource, hslString, 255);
+    hdlFile.AddField("Target_Well", strNorm, hslString, 255);
+    hdlFile.AddField("Sample_Concentration", fltConc, hslFloat);
+    hdlFile.AddField("Original_SampleVolume", fltOrig, hslFloat);
+    hdlFile.AddField("Final_SampleVolume", fltFinalVol, hslFloat);
+    hdlFile.AddField("Final_SampleConcentration", fltFinalConc, hslFloat);
+    hdlFile.AddField("Pool_Well", strPool, hslString, 255);
+    hdlFile.AddField("Pool_SampleVolume", fltPoolVol, hslFloat);
+    if (strExt == ".csv")
+    {
+        hdlFile.SetDelimiter(i_strCsvDelimiter);
+    }
+    if (0 == hdlFile.Open(strOpenName, hslRead))
+    {
+        o_strMessage = "Cannot open the worklist: " + i_strFilePath;
+    }
+    else
+    {
+        while (hdlFile.Eof() == 0)
+        {
+            strID = "";
+            strSource = "";
+            strNorm = "";
+            strPool = "";
+            fltConc = 0;
+            fltOrig = 0;
+            fltFinalVol = 0;
+            fltFinalConc = 0;
+            fltPoolVol = 0;
+            if (0 == hdlFile.ReadRecord())
+            {
+                break;
+            }
+            if (strSource != "")
+            {
+                o_arrSampleID.AddAsLast(strID);
+                o_arrSourcePos.AddAsLast(strSource);
+                o_arrNormWell.AddAsLast(strNorm);
+                o_arrConc.AddAsLast(fltConc);
+                o_arrOrigVol.AddAsLast(fltOrig);
+                o_arrFinalVol.AddAsLast(fltFinalVol);
+                o_arrFinalConc.AddAsLast(fltFinalConc);
+                o_arrPoolWell.AddAsLast(strPool);
+                o_arrPoolVol.AddAsLast(fltPoolVol);
+                intCount = intCount + 1;
+            }
+        }
+        hdlFile.Close();
+    }
+    errOpen : {}
+    onerror goto 0;
+    if (err.GetId() != 0)
+    {
+        o_strMessage = "Cannot read the worklist (check file, column names, delimiter): " + i_strFilePath;
+    }
+    hdlFile.RemoveFields();
+
+    if (o_strMessage != "")
+    {
+        Trace("NormPool ERROR ", o_strMessage);
+        return (-1);
+    }
+    Trace("NormPool: worklist read, samples = ", intCount, "  (", i_strFilePath, ")");
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// ReadSampleList
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Reads a SHORT CSV / Excel file with only three columns:
+//     Sample_ID ; Sample_Position ; Sample_Concentration
+//   (e.g. Qubit results). Use it for simple dilution scripts where the
+//   final volume and mass are the same for every sample; fill the other
+//   arrays with FillArray.
+//
+// PARAMETERS
+//   i_strFilePath     (input, text)   full path of the .csv or .xls file
+//   i_strCsvDelimiter (input, text)   ";" or ","
+//   o_arrSampleID     (output, array) Sample_ID per sample
+//   o_arrSourcePos    (output, array) Sample_Position per sample
+//                                     (tube carriers: "1", "2" ...;
+//                                      plates: "A1", "B1" ...)
+//   o_arrConc         (output, array) Sample_Concentration (e.g. ng/uL)
+//   o_strMessage      (output, text)  "" if OK, otherwise the problem
+//
+// RETURNS (number) samples read, -1 = file could not be read
+// ---------------------------------------------------------------------
+function ReadSampleList( variable i_strFilePath, variable i_strCsvDelimiter,
+                         variable & o_arrSampleID[], variable & o_arrSourcePos[], variable & o_arrConc[],
+                         variable & o_strMessage ) variable
+{
+    file     hdlFile;
+    variable strID;
+    variable strSource;
+    variable fltConc;
+    variable strPath;
+    variable strExt;
+    variable strOpenName;
+    variable intCount;
+    variable arrHeader[];
+    variable arrCells[];
+    variable intCols;
+    variable intRows;
+    variable intR;
+    variable colID;
+    variable colSource;
+    variable colConc;
+
+    o_arrSampleID.SetSize(0);
+    o_arrSourcePos.SetSize(0);
+    o_arrConc.SetSize(0);
+    o_strMessage = "";
+    intCount = 0;
+
+    strPath = i_strFilePath;
+    strExt = StrRight(strPath, 4);
+    strExt = StrMakeLowerCopy(strExt);
+    if (strExt == ".csv")
+    {
+        // CSV: read as plain text (independent of Windows decimal settings)
+        intRows = ReadCsvTable(i_strFilePath, i_strCsvDelimiter, arrHeader, arrCells, intCols, o_strMessage);
+        if (intRows < 0)
+        {
+            return (-1);
+        }
+        colID     = FindColumn(arrHeader, "Sample_ID");
+        colSource = FindColumn(arrHeader, "Sample_Position");
+        colConc   = FindColumn(arrHeader, "Sample_Concentration");
+        if ((colSource < 0) || (colConc < 0))
+        {
+            o_strMessage = "Sample list is missing a column. Needed: Sample_Position, Sample_Concentration";
+            Trace("NormPool ERROR ", o_strMessage);
+            return (-1);
+        }
+        intR = 0;
+        while (intR < intRows)
+        {
+            strSource = CellText(arrCells, intCols, intR, colSource);
+            if (strSource != "")
+            {
+                o_arrSampleID.AddAsLast(CellText(arrCells, intCols, intR, colID));
+                o_arrSourcePos.AddAsLast(strSource);
+                o_arrConc.AddAsLast(CellNumber(arrCells, intCols, intR, colConc));
+                intCount = intCount + 1;
+            }
+            intR = intR + 1;
+        }
+        Trace("NormPool: sample list read, samples = ", intCount, "  (", i_strFilePath, ")");
+        return (intCount);
+    }
+    else
+    {
+        if ((strExt == ".xls") || (strExt == "xlsx"))
+        {
+            strOpenName = i_strFilePath + " " + "Sheet1$";
+        }
+        else
+        {
+            o_strMessage = "Sample list must be .csv or .xls: " + i_strFilePath;
+            Trace("NormPool ERROR ", o_strMessage);
+            return (-1);
+        }
+    }
+
+    onerror goto errOpenList;
+    err.Clear();
+    hdlFile.AddField("Sample_ID", strID, hslString, 255);
+    hdlFile.AddField("Sample_Position", strSource, hslString, 255);
+    hdlFile.AddField("Sample_Concentration", fltConc, hslFloat);
+    if (strExt == ".csv")
+    {
+        hdlFile.SetDelimiter(i_strCsvDelimiter);
+    }
+    if (0 == hdlFile.Open(strOpenName, hslRead))
+    {
+        o_strMessage = "Cannot open the sample list: " + i_strFilePath;
+    }
+    else
+    {
+        while (hdlFile.Eof() == 0)
+        {
+            strID = "";
+            strSource = "";
+            fltConc = 0;
+            if (0 == hdlFile.ReadRecord())
+            {
+                break;
+            }
+            if (strSource != "")
+            {
+                o_arrSampleID.AddAsLast(strID);
+                o_arrSourcePos.AddAsLast(strSource);
+                o_arrConc.AddAsLast(fltConc);
+                intCount = intCount + 1;
+            }
+        }
+        hdlFile.Close();
+    }
+    errOpenList : {}
+    onerror goto 0;
+    if (err.GetId() != 0)
+    {
+        o_strMessage = "Cannot read the sample list (check file, column names, delimiter): " + i_strFilePath;
+    }
+    hdlFile.RemoveFields();
+
+    if (o_strMessage != "")
+    {
+        Trace("NormPool ERROR ", o_strMessage);
+        return (-1);
+    }
+    Trace("NormPool: sample list read, samples = ", intCount, "  (", i_strFilePath, ")");
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// FillArray
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Makes an array with the same value i_intCount times, e.g. the same
+//   final volume (80 uL) or final concentration for every sample.
+//
+// PARAMETERS
+//   i_value     (input)  value for every element (number or text)
+//   i_intCount  (input)  number of elements, e.g. samples read
+//   o_arr       (output) the new array (cleared first)
+//
+// RETURNS (number) i_intCount
+//
+// EXAMPLE (script "X uL for 1200 ng, water to 80 uL", 60 uL in source)
+//   FillArray(80, n, arrFinalVol)
+//   FillArray(1200 / 80, n, arrFinalConc)      15 ng/uL
+//   FillArray(55, n, arrOrigVol)               60 uL minus 5 uL dead volume
+//   destination positions = source positions:  arrNormWell = arrSourcePos
+// ---------------------------------------------------------------------
+function FillArray( variable i_value, variable i_intCount, variable & o_arr[] ) variable
+{
+    variable intI;
+
+    o_arr.SetSize(0);
+    intI = 0;
+    while (intI < i_intCount)
+    {
+        o_arr.AddAsLast(i_value);
+        intI = intI + 1;
+    }
+    return (i_intCount);
+}
+
+// ---------------------------------------------------------------------
+// MapToWells
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Turns tube-carrier position numbers ("1", "2" ... "32") into well
+//   names of a 96 rack/plate, column by column: 1 -> A1, 8 -> H1,
+//   9 -> A2 ... 96 -> H12. Use it when the source is a tube carrier and
+//   the destination is a 96 rack (e.g. 2 mL tubes -> 0.2 mL TPX rack).
+//   Positions that already are well names (e.g. "B3") are kept.
+//
+// PARAMETERS
+//   i_arrPositions (input, array)  e.g. arrSourcePos ("1", "2" ...)
+//   i_intRows      (input, number) rows of the rack, 8 for 96 format
+//   o_arrWells     (output, array) "A1", "B1" ... same order
+//
+// RETURNS (number) how many positions were converted
+// ---------------------------------------------------------------------
+function MapToWells( variable & i_arrPositions[], variable i_intRows, variable & o_arrWells[] ) variable
+{
+    variable intI;
+    variable intNumber;
+    variable intRow;
+    variable intCol;
+    variable strPos;
+    variable strFirst;
+    variable intCount;
+
+    o_arrWells.SetSize(0);
+    intCount = 0;
+    intI = 0;
+    while (intI < i_arrPositions.GetSize())
+    {
+        strPos = i_arrPositions.GetAt(intI);
+        strFirst = StrLeft(strPos, 1);
+        if (StrIsDigit(strFirst))
+        {
+            intNumber = StrIVal(strPos);
+            intCol = 1;
+            intRow = intNumber;
+            while (intRow > i_intRows)
+            {
+                intRow = intRow - i_intRows;
+                intCol = intCol + 1;
+            }
+            // row 1 -> "A" (ASCII 65)
+            o_arrWells.AddAsLast(StrAsciiToStr(64 + intRow) + IStr(intCol));
+            intCount = intCount + 1;
+        }
+        else
+        {
+            o_arrWells.AddAsLast(strPos);
+        }
+        intI = intI + 1;
+    }
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// CalcNormalization
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   For every sample: sample + diluent volume for the normalization well,
+//   and an automatic PRE-DILUTION when the direct sample volume would be
+//   smaller than i_fltMinVolume. Gives a status text per sample.
+//
+// PARAMETERS (inputs: the arrays from ReadWorklist)
+//   i_arrConc, i_arrOrigVol, i_arrFinalVol, i_arrFinalConc, i_arrNormWell
+//   i_fltMinVolume          smallest volume the method may pipette, e.g. 2
+//   i_fltVolumeAfterPredil  sample volume wanted after pre-dilution, e.g. 5
+//                           (bigger = more accurate; at least i_fltMinVolume)
+//                           0 = NO pre-dilution: such samples are excluded
+//                           ("Excluded - sample volume below minimum (pre-dilution off)")
+//   i_fltPredilDeadVolume   extra uL left in a pre-dilution well, e.g. 10
+//   i_fltMaxWellVolume      max uL per normalization well, e.g. 200
+//   i_fltMaxPredilVolume    max uL per pre-dilution well, e.g. 200
+//
+// OUTPUTS (arrays, one element per sample)
+//   o_arrSampleVol      uL sample into the normalization well
+//                       (from the pre-dilution well if pre-diluted)
+//   o_arrDiluentVol     uL diluent into the normalization well
+//   o_arrPredilFactor   0 = no pre-dilution, otherwise the factor (e.g. 7)
+//   o_arrPredilSampleVol, o_arrPredilDiluentVol   uL into the pre-dilution
+//                       well (0 when not pre-diluted)
+//   o_arrStatus         "OK", "OK - pre-diluted x7",
+//                       "OK - diluent below minimum, not added",
+//                       or "Excluded - <reason>"
+//
+// RETURNS (number) how many samples are OK (will be normalized)
+//
+// EXCLUDED WHEN
+//   no concentration / final values missing / final volume > max well /
+//   concentration lower than final concentration / Target_Well used twice /
+//   not enough original volume / still too concentrated with a
+//   pre-dilution that fits in i_fltMaxPredilVolume
+// ---------------------------------------------------------------------
+function CalcNormalization( variable & i_arrConc[], variable & i_arrOrigVol[], variable & i_arrFinalVol[],
+                            variable & i_arrFinalConc[], variable & i_arrNormWell[],
+                            variable i_fltMinVolume, variable i_fltVolumeAfterPredil,
+                            variable i_fltPredilDeadVolume, variable i_fltMaxWellVolume,
+                            variable i_fltMaxPredilVolume,
+                            variable & o_arrSampleVol[], variable & o_arrDiluentVol[],
+                            variable & o_arrPredilFactor[], variable & o_arrPredilSampleVol[],
+                            variable & o_arrPredilDiluentVol[], variable & o_arrStatus[] ) variable
+{
+    variable intN;
+    variable intI;
+    variable intJ;
+    variable intOK;
+    variable fltC;
+    variable fltO;
+    variable fltV;
+    variable fltF;
+    variable fltVs;
+    variable fltVd;
+    variable fltDF;
+    variable fltPs;
+    variable fltPd;
+    variable strStatus;
+    variable strWell;
+
+    o_arrSampleVol.SetSize(0);
+    o_arrDiluentVol.SetSize(0);
+    o_arrPredilFactor.SetSize(0);
+    o_arrPredilSampleVol.SetSize(0);
+    o_arrPredilDiluentVol.SetSize(0);
+    o_arrStatus.SetSize(0);
+    intOK = 0;
+    intN = i_arrConc.GetSize();
+
+    intI = 0;
+    while (intI < intN)
+    {
+        fltC = i_arrConc.GetAt(intI);
+        fltO = i_arrOrigVol.GetAt(intI);
+        fltV = i_arrFinalVol.GetAt(intI);
+        fltF = i_arrFinalConc.GetAt(intI);
+        strWell = i_arrNormWell.GetAt(intI);
+        strStatus = "OK";
+        fltVs = 0;
+        fltVd = 0;
+        fltDF = 0;
+        fltPs = 0;
+        fltPd = 0;
+
+        if (fltC <= 0)
+        {
+            strStatus = "Excluded - no concentration";
+        }
+        else
+        {
+            if ((fltV <= 0) || (fltF <= 0))
+            {
+                strStatus = "Excluded - final volume or concentration missing";
+            }
+            else
+            {
+                if (fltV > i_fltMaxWellVolume)
+                {
+                    strStatus = "Excluded - final volume over maximum well volume";
+                }
+                else
+                {
+                    if (fltF > fltC)
+                    {
+                        strStatus = "Excluded - concentration too low";
+                    }
+                }
+            }
+        }
+
+        // same normalization well used by an earlier OK sample?
+        if (strStatus == "OK")
+        {
+            intJ = 0;
+            while (intJ < intI)
+            {
+                if ((i_arrNormWell.GetAt(intJ) == strWell) && (IsOK(o_arrStatus.GetAt(intJ)) == 1))
+                {
+                    strStatus = "Excluded - target well used twice";
+                }
+                intJ = intJ + 1;
+            }
+        }
+
+        if (strStatus == "OK")
+        {
+            fltVs = fltV * fltF / fltC;               // direct sample volume
+
+            if (fltVs < i_fltMinVolume)
+            {
+                if (i_fltVolumeAfterPredil <= 0)
+                {
+                    strStatus = "Excluded - sample volume below minimum (pre-dilution off)";
+                }
+                else
+                {
+                    // PRE-DILUTION
+                    fltDF = MthCeiling(i_fltVolumeAfterPredil / fltVs);
+                    fltPs = (fltVs * fltDF + i_fltPredilDeadVolume) / fltDF;
+                    if (fltPs < i_fltMinVolume)
+                    {
+                        fltPs = i_fltMinVolume;
+                    }
+                    fltPs = MthCeiling(fltPs * 10) / 10.0;  // round UP to 0.1 (10.0, not 10: 22 / 10 = 2 in HSL)
+                    fltPd = Round1(fltPs * (fltDF - 1));
+
+                    if ((fltPs + fltPd) > i_fltMaxPredilVolume)
+                    {
+                        strStatus = "Excluded - too concentrated even with pre-dilution x" + IStr(fltDF);
+                    }
+                    else
+                    {
+                        if (fltPs > fltO)
+                        {
+                            strStatus = "Excluded - not enough sample for pre-dilution";
+                        }
+                        else
+                        {
+                            fltVs = fltVs * fltDF;         // taken from the pre-dilution well
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (fltVs > fltO)
+                {
+                    strStatus = "Excluded - not enough sample volume";
+                }
+            }
+        }
+
+        if (strStatus == "OK")
+        {
+            fltVs = Round1(fltVs);
+            fltVd = Round1(fltV - fltVs);
+            if (fltVd < 0)
+            {
+                fltVd = 0;
+            }
+            if ((fltVd > 0) && (fltVd < i_fltMinVolume))
+            {
+                fltVd = 0;
+                strStatus = "OK - diluent below minimum, not added";
+            }
+            if (fltDF > 0)
+            {
+                strStatus = "OK - pre-diluted x" + IStr(fltDF);
+            }
+            intOK = intOK + 1;
+        }
+        else
+        {
+            fltVs = 0;
+            fltVd = 0;
+            fltDF = 0;
+            fltPs = 0;
+            fltPd = 0;
+        }
+
+        o_arrSampleVol.AddAsLast(fltVs);
+        o_arrDiluentVol.AddAsLast(fltVd);
+        o_arrPredilFactor.AddAsLast(fltDF);
+        o_arrPredilSampleVol.AddAsLast(fltPs);
+        o_arrPredilDiluentVol.AddAsLast(fltPd);
+        o_arrStatus.AddAsLast(strStatus);
+        Trace("NormPool norm: ", strWell, "  conc ", fltC, " -> sample ", fltVs, " uL + diluent ", fltVd,
+              " uL  predil x", fltDF, " (", fltPs, " + ", fltPd, ")  ", strStatus);
+
+        intI = intI + 1;
+    }
+
+    Trace("NormPool: normalization OK = ", intOK, " of ", intN);
+    return (intOK);
+}
+
+// ---------------------------------------------------------------------
+// CalcPooling
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Checks the pool columns for every sample and adds up each pool.
+//
+// PARAMETERS
+//   i_arrNormStatus   (input)  o_arrStatus from CalcNormalization
+//   i_arrFinalVol     (input)  Final_SampleVolume from the worklist
+//   i_arrPoolWell     (input)  Pool_Well from the worklist
+//   i_arrPoolVol      (input)  Pool_SampleVolume from the worklist
+//   i_fltMinVolume    (input)  smallest volume to pipette, e.g. 2
+//   i_fltMaxPoolVolume(input)  max uL in one pool well, e.g. 1500
+//   o_arrPoolStatus   (output) per sample: "OK", "Not pooled",
+//                              "Not pooled - excluded at normalization",
+//                              "Excluded - <reason>"
+//   o_arrPoolWells    (output) the pool wells that will be made
+//   o_arrPoolTotals   (output) uL in each of those pools
+//   o_arrPoolCounts   (output) number of samples in each of those pools
+//
+// RETURNS (number) how many samples go into pools
+//
+// NOTE
+//   A pool whose total is over i_fltMaxPoolVolume is NOT made: all its
+//   samples get "Excluded - pool <well> over maximum volume".
+// ---------------------------------------------------------------------
+function CalcPooling( variable & i_arrNormStatus[], variable & i_arrFinalVol[], variable & i_arrPoolWell[],
+                      variable & i_arrPoolVol[], variable i_fltMinVolume, variable i_fltMaxPoolVolume,
+                      variable & o_arrPoolStatus[], variable & o_arrPoolWells[],
+                      variable & o_arrPoolTotals[], variable & o_arrPoolCounts[] ) variable
+{
+    variable intN;
+    variable intI;
+    variable intP;
+    variable intFound;
+    variable intOK;
+    variable fltVol;
+    variable strWell;
+    variable strStatus;
+    variable arrWells[];
+    variable arrTotals[];
+    variable arrCounts[];
+
+    o_arrPoolStatus.SetSize(0);
+    o_arrPoolWells.SetSize(0);
+    o_arrPoolTotals.SetSize(0);
+    o_arrPoolCounts.SetSize(0);
+    arrWells.SetSize(0);
+    arrTotals.SetSize(0);
+    arrCounts.SetSize(0);
+    intN = i_arrNormStatus.GetSize();
+
+    // 1. status per sample
+    intI = 0;
+    while (intI < intN)
+    {
+        strWell = i_arrPoolWell.GetAt(intI);
+        fltVol = i_arrPoolVol.GetAt(intI);
+        strStatus = "OK";
+        if ((strWell == "") || (fltVol <= 0))
+        {
+            strStatus = "Not pooled";
+        }
+        else
+        {
+            if (IsOK(i_arrNormStatus.GetAt(intI)) == 0)
+            {
+                strStatus = "Not pooled - excluded at normalization";
+            }
+            else
+            {
+                if (fltVol < i_fltMinVolume)
+                {
+                    strStatus = "Excluded - pool volume below minimum";
+                }
+                else
+                {
+                    if (fltVol > i_arrFinalVol.GetAt(intI))
+                    {
+                        strStatus = "Excluded - pool volume more than normalized volume";
+                    }
+                }
+            }
+        }
+        o_arrPoolStatus.AddAsLast(strStatus);
+        intI = intI + 1;
+    }
+
+    // 2. totals per pool well
+    intI = 0;
+    while (intI < intN)
+    {
+        if (o_arrPoolStatus.GetAt(intI) == "OK")
+        {
+            strWell = i_arrPoolWell.GetAt(intI);
+            intFound = -1;
+            intP = 0;
+            while (intP < arrWells.GetSize())
+            {
+                if (arrWells.GetAt(intP) == strWell)
+                {
+                    intFound = intP;
+                }
+                intP = intP + 1;
+            }
+            if (intFound < 0)
+            {
+                arrWells.AddAsLast(strWell);
+                arrTotals.AddAsLast(i_arrPoolVol.GetAt(intI));
+                arrCounts.AddAsLast(1);
+            }
+            else
+            {
+                arrTotals.SetAt(intFound, arrTotals.GetAt(intFound) + i_arrPoolVol.GetAt(intI));
+                arrCounts.SetAt(intFound, arrCounts.GetAt(intFound) + 1);
+            }
+        }
+        intI = intI + 1;
+    }
+
+    // 3. pools over the maximum are not made
+    intP = 0;
+    while (intP < arrWells.GetSize())
+    {
+        if (arrTotals.GetAt(intP) > i_fltMaxPoolVolume)
+        {
+            intI = 0;
+            while (intI < intN)
+            {
+                if ((o_arrPoolStatus.GetAt(intI) == "OK") && (i_arrPoolWell.GetAt(intI) == arrWells.GetAt(intP)))
+                {
+                    o_arrPoolStatus.SetAt(intI, "Excluded - pool " + arrWells.GetAt(intP) + " over maximum volume");
+                }
+                intI = intI + 1;
+            }
+            Trace("NormPool pool ", arrWells.GetAt(intP), " NOT made: ", arrTotals.GetAt(intP), " uL > max ", i_fltMaxPoolVolume);
+        }
+        else
+        {
+            o_arrPoolWells.AddAsLast(arrWells.GetAt(intP));
+            o_arrPoolTotals.AddAsLast(Round1(arrTotals.GetAt(intP)));
+            o_arrPoolCounts.AddAsLast(arrCounts.GetAt(intP));
+            Trace("NormPool pool ", arrWells.GetAt(intP), ": ", arrCounts.GetAt(intP), " samples, ", Round1(arrTotals.GetAt(intP)), " uL");
+        }
+        intP = intP + 1;
+    }
+
+    intOK = 0;
+    intI = 0;
+    while (intI < intN)
+    {
+        if (o_arrPoolStatus.GetAt(intI) == "OK")
+        {
+            intOK = intOK + 1;
+        }
+        intI = intI + 1;
+    }
+    Trace("NormPool: samples to pool = ", intOK, ", pools = ", o_arrPoolWells.GetSize());
+    return (intOK);
+}
+
+// ---------------------------------------------------------------------
+// BuildTransfer
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Builds ONE sequence (positions on one plate) + the matching volume
+//   array, for every sample whose status starts with "OK" and whose
+//   volume is more than 0. Use it twice with the same status/volume
+//   arrays (once for aspirate, once for dispense): both get the same
+//   samples in the same order.
+//
+// PARAMETERS
+//   i_seqPlate      (input, sequence)  the deck sequence of the plate or
+//                                      tubes, e.g. ML_STAR.HSP_Pipette
+//   i_arrPositions  (input, array)     position per sample, e.g.
+//                                      arrSourcePos or arrNormWell
+//                                      NUMBER "1".."96" = n-th position of
+//                                        the whole sequence (tubes on
+//                                        several carriers, or a plate
+//                                        sequence in column order)
+//                                      WELL "A1" = that well on the first
+//                                        plate of the sequence
+//   i_arrVolumes    (input, array)     volume per sample
+//   i_arrStatus     (input, array)     status per sample
+//   o_seq           (output, sequence) the positions to pipette
+//   o_arrVolumes    (output, array)    volumes in the same order
+//
+// RETURNS (number) how many positions are in o_seq
+//
+// EXAMPLES
+//   pre-dilution diluent  : (PredilPlate, arrNormWell, arrPredilDiluentVol, arrStatus)
+//   pre-dilution sample   : (SourcePlate, arrSourcePos, arrPredilSampleVol, arrStatus)
+//                         + (PredilPlate, arrNormWell, arrPredilSampleVol, arrStatus)
+//   normalization diluent : (NormPlate,   arrNormWell, arrDiluentVol,      arrStatus)
+//   normalization dispense: (NormPlate,   arrNormWell, arrSampleVol,       arrStatus)
+//   pooling               : (NormPlate,   arrNormWell, arrPoolVol, arrPoolStatus)
+//                         + (PoolPlate,   arrPoolWell, arrPoolVol, arrPoolStatus)
+//   (normalization ASPIRATE uses BuildSampleSource, because the sample
+//    comes from the source OR the pre-dilution plate)
+// ---------------------------------------------------------------------
+function BuildTransfer( sequence i_seqPlate, variable & i_arrPositions[], variable & i_arrVolumes[],
+                        variable & i_arrStatus[], sequence & o_seq, variable & o_arrVolumes[] ) variable
+{
+    variable intI;
+    variable intN;
+    variable intCount;
+
+    SeqRemoveAll(o_seq);
+    o_arrVolumes.SetSize(0);
+    intN = i_arrPositions.GetSize();
+    intCount = 0;
+
+    // safety check: all 3 lists must have one value per sample
+    if ((i_arrVolumes.GetSize() != intN) || (i_arrStatus.GetSize() != intN))
+    {
+        Trace("NormPool ERROR BuildTransfer: positions = ", intN, ", volumes = ", i_arrVolumes.GetSize(),
+              ", status = ", i_arrStatus.GetSize(), ". Run CalcNormalization (or CalcPooling) before BuildTransfer.");
+        return (0);
+    }
+
+    intI = 0;
+    while (intI < intN)
+    {
+        if ((IsOK(i_arrStatus.GetAt(intI)) == 1) && (i_arrVolumes.GetAt(intI) > 0))
+        {
+            if (AddPosition(i_seqPlate, i_arrPositions.GetAt(intI), o_seq) == 1)
+            {
+                o_arrVolumes.AddAsLast(i_arrVolumes.GetAt(intI));
+                intCount = intCount + 1;
+            }
+        }
+        intI = intI + 1;
+    }
+    if (intCount > 0)
+    {
+        o_seq.SetCurrentPosition(1);
+        o_seq.SetMax(o_seq.GetTotal());
+    }
+    Trace("NormPool BuildTransfer: ", intCount, " positions");
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// BuildSampleSource
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Aspirate sequence for the NORMALIZATION sample transfer: a sample
+//   comes from its source well, or from its pre-dilution well when it
+//   was pre-diluted. Same samples and order as
+//   BuildTransfer(NormPlate, arrNormWell, arrSampleVol, arrStatus).
+//
+// PARAMETERS
+//   i_seqSourcePlate  (input, sequence) source plate (labware id used)
+//   i_seqPredilPlate  (input, sequence) pre-dilution plate
+//   i_arrSourcePos    (input, array)    Sample_Position per sample
+//   i_arrNormWell     (input, array)    Target_Well = pre-dilution well
+//   i_arrPredilFactor (input, array)    from CalcNormalization
+//   i_arrSampleVol    (input, array)    from CalcNormalization
+//   i_arrStatus       (input, array)    from CalcNormalization
+//   o_seq, o_arrVolumes (outputs)       sequence + volumes
+//
+// RETURNS (number) how many positions are in o_seq
+// ---------------------------------------------------------------------
+function BuildSampleSource( sequence i_seqSourcePlate, sequence i_seqPredilPlate,
+                            variable & i_arrSourcePos[], variable & i_arrNormWell[],
+                            variable & i_arrPredilFactor[], variable & i_arrSampleVol[],
+                            variable & i_arrStatus[], sequence & o_seq, variable & o_arrVolumes[] ) variable
+{
+    variable intI;
+    variable intN;
+    variable intCount;
+    variable intAdded;
+
+    SeqRemoveAll(o_seq);
+    o_arrVolumes.SetSize(0);
+    intN = i_arrSourcePos.GetSize();
+    intCount = 0;
+
+    intI = 0;
+    while (intI < intN)
+    {
+        if ((IsOK(i_arrStatus.GetAt(intI)) == 1) && (i_arrSampleVol.GetAt(intI) > 0))
+        {
+            if (i_arrPredilFactor.GetAt(intI) > 0)
+            {
+                intAdded = AddPosition(i_seqPredilPlate, i_arrNormWell.GetAt(intI), o_seq);
+            }
+            else
+            {
+                intAdded = AddPosition(i_seqSourcePlate, i_arrSourcePos.GetAt(intI), o_seq);
+            }
+            if (intAdded == 1)
+            {
+                o_arrVolumes.AddAsLast(i_arrSampleVol.GetAt(intI));
+                intCount = intCount + 1;
+            }
+        }
+        intI = intI + 1;
+    }
+    if (intCount > 0)
+    {
+        o_seq.SetCurrentPosition(1);
+        o_seq.SetMax(o_seq.GetTotal());
+    }
+    Trace("NormPool BuildSampleSource: ", intCount, " positions");
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// BuildRepeatedSequence
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Aspirate sequence for a reagent (e.g. diluent in a trough) with
+//   i_intCount positions, cycling through the trough's positions
+//   (1, 2, ... 8, 1, 2 ...), so 8 channels can aspirate side by side.
+//
+// PARAMETERS
+//   i_seqTrough  (input, sequence) trough sequence, e.g. ML_STAR.RGT_05
+//   i_intCount   (input, number)   how many aspirations are needed
+//                                  (= the count returned by BuildTransfer
+//                                   for the matching dispense)
+//   o_seq        (output, sequence)
+//
+// RETURNS (number) i_intCount, or 0 if the trough sequence is empty
+// ---------------------------------------------------------------------
+function BuildRepeatedSequence( sequence i_seqTrough, variable i_intCount, sequence & o_seq ) variable
+{
+    variable intTotal;
+    variable intI;
+    variable intPos;
+
+    SeqRemoveAll(o_seq);
+    intTotal = i_seqTrough.GetTotal();
+    if (intTotal < 1)
+    {
+        Trace("NormPool ERROR BuildRepeatedSequence: trough sequence is empty");
+        return (0);
+    }
+    intPos = 1;
+    intI = 0;
+    while (intI < i_intCount)
+    {
+        AddPosition(i_seqTrough, IStr(intPos), o_seq);
+        intPos = intPos + 1;
+        if (intPos > intTotal)
+        {
+            intPos = 1;
+        }
+        intI = intI + 1;
+    }
+    if (i_intCount > 0)
+    {
+        o_seq.SetCurrentPosition(1);
+        o_seq.SetMax(o_seq.GetTotal());
+    }
+    return (i_intCount);
+}
+
+// ---------------------------------------------------------------------
+// SplitByVolume
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Keeps only the transfers with a volume  > i_fltAbove  and  <= i_fltUpTo,
+//   e.g. to use 50 uL tips for 0-50 uL and 300 uL tips for 50-300 uL.
+//
+// PARAMETERS
+//   i_seqAsp, i_seqDisp, i_arrVol  (inputs)  from BuildTransfer
+//   i_fltAbove   (input) e.g. 0   or 50
+//   i_fltUpTo    (input) e.g. 50  or 300
+//   o_seqAsp, o_seqDisp, o_arrVol  (outputs) the selected transfers
+//
+// RETURNS (number) how many transfers were selected (0 = skip that tip size)
+// ---------------------------------------------------------------------
+function SplitByVolume( sequence i_seqAsp, sequence i_seqDisp, variable & i_arrVol[],
+                        variable i_fltAbove, variable i_fltUpTo,
+                        sequence & o_seqAsp, sequence & o_seqDisp, variable & o_arrVol[] ) variable
+{
+    variable intI;
+    variable intN;
+    variable intCount;
+    variable fltVol;
+
+    SeqRemoveAll(o_seqAsp);
+    SeqRemoveAll(o_seqDisp);
+    o_arrVol.SetSize(0);
+    intN = i_arrVol.GetSize();
+    intCount = 0;
+
+    intI = 0;
+    while (intI < intN)
+    {
+        fltVol = i_arrVol.GetAt(intI);
+        if ((fltVol > i_fltAbove) && (fltVol <= i_fltUpTo))
+        {
+            AddPosition(i_seqAsp, IStr(intI + 1), o_seqAsp);
+            AddPosition(i_seqDisp, IStr(intI + 1), o_seqDisp);
+            o_arrVol.AddAsLast(fltVol);
+            intCount = intCount + 1;
+        }
+        intI = intI + 1;
+    }
+    if (intCount > 0)
+    {
+        o_seqAsp.SetCurrentPosition(1);
+        o_seqAsp.SetMax(o_seqAsp.GetTotal());
+        o_seqDisp.SetCurrentPosition(1);
+        o_seqDisp.SetMax(o_seqDisp.GetTotal());
+    }
+    return (intCount);
+}
+
+// ---------------------------------------------------------------------
+// CountTips
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Counts how many tips ONE pipetting block will use, straight after
+//   CalcNormalization (or CalcPooling), BEFORE any pipetting. Use it to
+//   check or ask for enough tips at the start of the run.
+//
+// PARAMETERS
+//   i_arrVolumes     (input, array)  volume per sample, e.g. arrDiluentVol
+//                                    or arrSampleVol
+//   i_arrStatus      (input, array)  status per sample, e.g. arrStatus
+//                                    (only samples whose status starts
+//                                    with "OK" and volume more than 0 count)
+//   i_fltAbove       (input, number) tip size range, same as SplitByVolume:
+//   i_fltUpTo        (input, number) 0 and 50 = 50 uL tips,
+//                                    50 and 300 = 300 uL tips
+//   i_blnNewTipEach  (input, 1 or 0) 1 = new tip for every transfer
+//                                    (e.g. sample, tip exchange 1)
+//                                    0 = one set of tips for the whole block
+//                                    (e.g. water, tip exchange 0):
+//                                    8 tips, or fewer if fewer transfers
+//   i_intChannels    (input, number) channels used, normally 8
+//
+// RETURNS (number) tips needed for this block
+//
+// EXAMPLE (PipCtrl test, 42 samples OK)
+//   water 50 uL tips  : CountTips(arrDiluentVol, arrStatus, 0, 50, 0, 8) = 8
+//   sample 50 uL tips : CountTips(arrSampleVol,  arrStatus, 0, 50, 1, 8) = 42
+//   total 50 uL tips needed = 50
+// ---------------------------------------------------------------------
+function CountTips( variable & i_arrVolumes[], variable & i_arrStatus[],
+                    variable i_fltAbove, variable i_fltUpTo,
+                    variable i_blnNewTipEach, variable i_intChannels ) variable
+{
+    variable intI;
+    variable intN;
+    variable intTransfers;
+    variable fltVol;
+
+    intN = i_arrVolumes.GetSize();
+    if (i_arrStatus.GetSize() != intN)
+    {
+        Trace("NormPool ERROR CountTips: volumes = ", intN, ", status = ", i_arrStatus.GetSize(),
+              ". Run CalcNormalization first.");
+        return (0);
+    }
+
+    intTransfers = 0;
+    intI = 0;
+    while (intI < intN)
+    {
+        fltVol = i_arrVolumes.GetAt(intI);
+        if ((IsOK(i_arrStatus.GetAt(intI)) == 1) && (fltVol > i_fltAbove) && (fltVol <= i_fltUpTo))
+        {
+            intTransfers = intTransfers + 1;
+        }
+        intI = intI + 1;
+    }
+
+    if (i_blnNewTipEach == 1)
+    {
+        Trace("NormPool CountTips: ", intTransfers, " transfers (", i_fltAbove, "-", i_fltUpTo, " uL), new tip each = ", intTransfers, " tips");
+        return (intTransfers);
+    }
+    if (intTransfers > i_intChannels)
+    {
+        Trace("NormPool CountTips: ", intTransfers, " transfers (", i_fltAbove, "-", i_fltUpTo, " uL), same tips = ", i_intChannels, " tips");
+        return (i_intChannels);
+    }
+    Trace("NormPool CountTips: ", intTransfers, " transfers (", i_fltAbove, "-", i_fltUpTo, " uL), same tips = ", intTransfers, " tips");
+    return (intTransfers);
+}
+
+// ---------------------------------------------------------------------
+// SumVolumes
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Adds up a volume array, e.g. total diluent needed. Add your dead
+//   volume in the method before showing it to the operator.
+//
+// PARAMETERS  i_arrVol (input, array)
+// RETURNS     total, rounded to 0.1
+// ---------------------------------------------------------------------
+function SumVolumes( variable & i_arrVol[] ) variable
+{
+    variable intI;
+    variable fltSum;
+
+    fltSum = 0;
+    intI = 0;
+    while (intI < i_arrVol.GetSize())
+    {
+        fltSum = fltSum + i_arrVol.GetAt(intI);
+        intI = intI + 1;
+    }
+    return (Round1(fltSum));
+}
+
+// ---------------------------------------------------------------------
+// ShowSummary
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   One dialog for the operator before pipetting: how many samples are
+//   normalized, pre-diluted, excluded (with reason), and the pools.
+//   Lists max 20 excluded samples (all of them are in the trace/report).
+//
+// PARAMETERS (inputs, from the functions above)
+//   i_arrSampleID, i_arrSourcePos, i_arrNormStatus, i_arrPredilFactor,
+//   i_arrPoolStatus, i_arrPoolWells, i_arrPoolTotals, i_arrPoolCounts
+//
+// RETURNS (number) how many samples are excluded (normalization or pool)
+//   The method can then ask "continue / abort" with its own dialog.
+// ---------------------------------------------------------------------
+function ShowSummary( variable & i_arrSampleID[], variable & i_arrSourcePos[], variable & i_arrNormStatus[],
+                      variable & i_arrPredilFactor[], variable & i_arrPoolStatus[],
+                      variable & i_arrPoolWells[], variable & i_arrPoolTotals[], variable & i_arrPoolCounts[] ) variable
+{
+    dialog   dlgSummary;
+    variable intN;
+    variable intI;
+    variable intOK;
+    variable intPredil;
+    variable intExcluded;
+    variable intListed;
+    variable strText;
+    variable strExcluded;
+    variable strNormStatus;
+    variable strPoolStatus;
+
+    intN = i_arrNormStatus.GetSize();
+    intOK = 0;
+    intPredil = 0;
+    intExcluded = 0;
+    intListed = 0;
+    strExcluded = "";
+
+    intI = 0;
+    while (intI < intN)
+    {
+        strNormStatus = i_arrNormStatus.GetAt(intI);
+        strPoolStatus = i_arrPoolStatus.GetAt(intI);
+        if (IsOK(strNormStatus) == 1)
+        {
+            intOK = intOK + 1;
+            if (i_arrPredilFactor.GetAt(intI) > 0)
+            {
+                intPredil = intPredil + 1;
+            }
+        }
+        if ((IsOK(strNormStatus) == 0) || (StrLeft(strPoolStatus, 8) == "Excluded"))
+        {
+            intExcluded = intExcluded + 1;
+            if (intListed < 20)
+            {
+                strExcluded = strExcluded + i_arrSampleID.GetAt(intI) + " (" + i_arrSourcePos.GetAt(intI) + "): ";
+                if (IsOK(strNormStatus) == 0)
+                {
+                    strExcluded = strExcluded + strNormStatus + "\n";
+                }
+                else
+                {
+                    strExcluded = strExcluded + strPoolStatus + "\n";
+                }
+                intListed = intListed + 1;
+            }
+        }
+        intI = intI + 1;
+    }
+
+    strText = "Samples in worklist: " + IStr(intN) + "\n"
+            + "Normalized: " + IStr(intOK) + "   (pre-diluted: " + IStr(intPredil) + ")\n"
+            + "Excluded: " + IStr(intExcluded) + "\n";
+    if (intExcluded > 0)
+    {
+        strText = strText + "______________________________________________\n" + strExcluded;
+        if (intExcluded > intListed)
+        {
+            strText = strText + "... and " + IStr(intExcluded - intListed) + " more (see trace / report)\n";
+        }
+    }
+    strText = strText + "______________________________________________\nPools: " + IStr(i_arrPoolWells.GetSize()) + "\n";
+    intI = 0;
+    while (intI < i_arrPoolWells.GetSize())
+    {
+        strText = strText + "  " + i_arrPoolWells.GetAt(intI) + ": " + IStr(i_arrPoolCounts.GetAt(intI))
+                + " samples, " + VolText(i_arrPoolTotals.GetAt(intI)) + " uL\n";
+        intI = intI + 1;
+    }
+
+    dlgSummary.SetOutput(strText);
+    if (intExcluded > 0)
+    {
+        dlgSummary.ShowOutput("Normalization and pooling: CHECK EXCLUDED SAMPLES", hslOKOnly | hslError | hslDefButton1, hslInfinite);
+    }
+    else
+    {
+        dlgSummary.ShowOutput("Normalization and pooling", hslOKOnly | hslInformation | hslDefButton1, hslInfinite);
+    }
+    return (intExcluded);
+}
+
+// ---------------------------------------------------------------------
+// WriteReport
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Writes a CSV report (";" separated, opens in Excel) with all inputs,
+//   calculated volumes and statuses, one row per sample.
+//
+// PARAMETERS
+//   i_strFilePath (input, text) full path of the new .csv file, e.g.
+//                 "C:\\Program Files (x86)\\Hamilton\\LogFiles\\NormPool_report.csv"
+//   all other parameters: the arrays from the functions above
+//
+// RETURNS (number) 1 = written, 0 = could not write (see trace)
+// ---------------------------------------------------------------------
+function WriteReport( variable i_strFilePath,
+                      variable & i_arrSampleID[], variable & i_arrSourcePos[], variable & i_arrNormWell[],
+                      variable & i_arrConc[], variable & i_arrFinalConc[], variable & i_arrFinalVol[],
+                      variable & i_arrPredilFactor[], variable & i_arrPredilSampleVol[], variable & i_arrPredilDiluentVol[],
+                      variable & i_arrSampleVol[], variable & i_arrDiluentVol[], variable & i_arrNormStatus[],
+                      variable & i_arrPoolWell[], variable & i_arrPoolVol[], variable & i_arrPoolStatus[] ) variable
+{
+    file     hdlOut;
+    variable strID;
+    variable strSource;
+    variable strNorm;
+    variable fltConc;
+    variable fltFinalConc;
+    variable fltFinalVol;
+    variable fltDF;
+    variable fltPs;
+    variable fltPd;
+    variable fltVs;
+    variable fltVd;
+    variable strNormStatus;
+    variable strPool;
+    variable fltPoolVol;
+    variable strPoolStatus;
+    variable intI;
+    variable intResult;
+
+    intResult = 1;
+    onerror goto errWrite;
+    err.Clear();
+    hdlOut.AddField("Sample_ID", strID, hslString, 255);
+    hdlOut.AddField("Sample_Position", strSource, hslString, 255);
+    hdlOut.AddField("Target_Well", strNorm, hslString, 255);
+    hdlOut.AddField("Sample_Concentration", fltConc, hslFloat);
+    hdlOut.AddField("Final_SampleConcentration", fltFinalConc, hslFloat);
+    hdlOut.AddField("Final_SampleVolume", fltFinalVol, hslFloat);
+    hdlOut.AddField("Predilution_Factor", fltDF, hslFloat);
+    hdlOut.AddField("Predilution_SampleVolume", fltPs, hslFloat);
+    hdlOut.AddField("Predilution_DiluentVolume", fltPd, hslFloat);
+    hdlOut.AddField("Normalization_SampleVolume", fltVs, hslFloat);
+    hdlOut.AddField("Normalization_DiluentVolume", fltVd, hslFloat);
+    hdlOut.AddField("Normalization_Status", strNormStatus, hslString, 255);
+    hdlOut.AddField("Pool_Well", strPool, hslString, 255);
+    hdlOut.AddField("Pool_SampleVolume", fltPoolVol, hslFloat);
+    hdlOut.AddField("Pool_Status", strPoolStatus, hslString, 255);
+    hdlOut.SetDelimiter(";");
+    if (0 == hdlOut.Open(i_strFilePath, hslWrite))
+    {
+        intResult = 0;
+    }
+    else
+    {
+        intI = 0;
+        while (intI < i_arrSampleID.GetSize())
+        {
+            strID = i_arrSampleID.GetAt(intI);
+            strSource = i_arrSourcePos.GetAt(intI);
+            strNorm = i_arrNormWell.GetAt(intI);
+            fltConc = i_arrConc.GetAt(intI);
+            fltFinalConc = i_arrFinalConc.GetAt(intI);
+            fltFinalVol = i_arrFinalVol.GetAt(intI);
+            fltDF = i_arrPredilFactor.GetAt(intI);
+            fltPs = i_arrPredilSampleVol.GetAt(intI);
+            fltPd = i_arrPredilDiluentVol.GetAt(intI);
+            fltVs = i_arrSampleVol.GetAt(intI);
+            fltVd = i_arrDiluentVol.GetAt(intI);
+            strNormStatus = i_arrNormStatus.GetAt(intI);
+            strPool = i_arrPoolWell.GetAt(intI);
+            fltPoolVol = i_arrPoolVol.GetAt(intI);
+            strPoolStatus = i_arrPoolStatus.GetAt(intI);
+            hdlOut.WriteRecord();
+            intI = intI + 1;
+        }
+        hdlOut.Close();
+    }
+    errWrite : {}
+    onerror goto 0;
+    if (err.GetId() != 0)
+    {
+        intResult = 0;
+    }
+    hdlOut.RemoveFields();
+
+    if (intResult == 1)
+    {
+        Trace("NormPool: report written: ", i_strFilePath);
+    }
+    else
+    {
+        Trace("NormPool ERROR: could not write the report: ", i_strFilePath);
+    }
+    return (intResult);
+}
+
+} // namespace NORMPOOL
+
+#endif // __NORMPOOL_HSL__

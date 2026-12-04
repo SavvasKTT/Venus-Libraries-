@@ -1,0 +1,423 @@
+// =====================================================================
+// SampleCalc.hsl
+// ---------------------------------------------------------------------
+// WHAT IT IS
+//   HSL library with small calculations that almost every method needs:
+//   columns, carriers, plates, load patterns and input checks.
+//   It replaces long If chains like
+//       if (samples <= 24) ... else if (samples <= 48) ... <= 72 ... <= 96
+//   with one step that returns the number you need.
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\SampleCalc.hsl
+//
+// HOW TO USE IT IN A METHOD
+//   1. Import the library in the Method Editor (like BarcodeCheck).
+//   2. Drag the function step into the method.
+//   3. Fill in the parameters, and put the result variable in
+//      "[Bind return value to:]".
+//
+// FUNCTIONS
+//   GetColumns            samples -> columns (8 channels)          40 -> 5
+//   GetCarrierCount       samples -> carriers needed                40, 24 pos -> 2
+//   GetSamplesOnCarrier   how many samples on carrier N             40, 24 pos, carrier 2 -> 16
+//   GetLoadPattern        "1,2,...,n" positions to load on carrier N
+//   GetCarrierAndPosition sample number -> carrier + position       sample 25, 24 pos -> carrier 2 pos 1
+//   GetPlateCount         samples -> plates needed                  100, 96 -> 2
+//   GetSamplesOnPlate     how many samples on plate N               100, 96, plate 2 -> 4
+//   RoundUpToMultiple     37 -> 40 (full columns of 8)
+//   CheckSampleCount      checks min / max / multiple, gives a message
+//
+// NAMING USED IN THIS FILE
+//   i_   = input  (you give the value to the function)
+//   o_   = output (the function fills it, you read it after the step)
+//   int = whole number, str = text
+//
+// ERROR VALUE
+//   Functions that return a number return -1 when an input makes no
+//   sense (e.g. 0 positions per carrier). A line starting with
+//   "SampleCalc ERROR" is then written to the trace.
+//   Numbers are always counted from 1 (carrier 1, plate 1, sample 1).
+// =====================================================================
+
+#ifndef __SAMPLECALC_HSL__
+#define __SAMPLECALC_HSL__ 1
+
+namespace SAMPLECALC {
+
+// ---------------------------------------------------------------------
+// CeilDiv   (private helper, not visible in the method)
+//   Whole-number division that rounds UP: CeilDiv(40, 24) = 2.
+//   Uses only whole numbers (no floating point rounding problems).
+//   Returns -1 if i_intDivisor is less than 1, 0 if i_intValue <= 0.
+// ---------------------------------------------------------------------
+private function CeilDiv( variable i_intValue, variable i_intDivisor ) variable
+{
+    variable intResult;
+    variable intRest;
+
+    if (i_intDivisor < 1)
+    {
+        return (-1);
+    }
+    if (i_intValue <= 0)
+    {
+        return (0);
+    }
+
+    intResult = 0;
+    intRest = i_intValue;
+    while (intRest > 0)
+    {
+        intRest = intRest - i_intDivisor;
+        intResult = intResult + 1;
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// CountOnUnit   (private helper)
+//   How many items are on unit N (carrier N, plate N) when units are
+//   filled one after the other with i_intPerUnit items each.
+//   Example: 40 items, 24 per unit -> unit 1 = 24, unit 2 = 16, unit 3 = 0
+// ---------------------------------------------------------------------
+private function CountOnUnit( variable i_intTotal, variable i_intPerUnit, variable i_intUnit ) variable
+{
+    variable intBefore;
+    variable intLeft;
+
+    if ((i_intPerUnit < 1) || (i_intUnit < 1))
+    {
+        return (-1);
+    }
+
+    intBefore = (i_intUnit - 1) * i_intPerUnit;   // items on the units before this one
+    intLeft = i_intTotal - intBefore;
+
+    if (intLeft <= 0)
+    {
+        return (0);
+    }
+    if (intLeft > i_intPerUnit)
+    {
+        return (i_intPerUnit);
+    }
+    return (intLeft);
+}
+
+// ---------------------------------------------------------------------
+// GetColumns
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Number of columns (channel runs) needed for a number of samples.
+//   A started column counts as a full column.
+//
+// PARAMETERS
+//   i_intSamples  (input, number)  number of samples, e.g. t_intNumberOfSamples
+//   i_intChannels (input, number)  channels per column, normally 8
+//
+// RETURNS (number)
+//   40 samples, 8 -> 5      41 samples, 8 -> 6      0 samples -> 0
+//   -1 if i_intChannels is less than 1
+//
+// REPLACES
+//   t_intColumns = (t_intNumberOfSamples / 8)  (which gives 5.125 for 41)
+// ---------------------------------------------------------------------
+function GetColumns( variable i_intSamples, variable i_intChannels ) variable
+{
+    variable intResult;
+
+    intResult = CeilDiv(i_intSamples, i_intChannels);
+    if (intResult < 0)
+    {
+        Trace("SampleCalc ERROR GetColumns: channels must be 1 or more, got ", i_intChannels);
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// GetCarrierCount
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Number of carriers needed for a number of samples (tubes).
+//
+// PARAMETERS
+//   i_intSamples            (input, number)  e.g. t_intNumberOfSamples
+//   i_intPositionsPerCarrier(input, number)  24 or 32 (any value 1 or more)
+//
+// RETURNS (number)
+//   40, 24 -> 2     40, 32 -> 2     96, 24 -> 4     96, 32 -> 3     0 -> 0
+//   -1 if i_intPositionsPerCarrier is less than 1
+//
+// REPLACES
+//   if (samples <= 24) ... else if (samples <= 48) ... chains.
+//   Use the result in ONE If / Select step: 1 carrier, 2 carriers ...
+// ---------------------------------------------------------------------
+function GetCarrierCount( variable i_intSamples, variable i_intPositionsPerCarrier ) variable
+{
+    variable intResult;
+
+    intResult = CeilDiv(i_intSamples, i_intPositionsPerCarrier);
+    if (intResult < 0)
+    {
+        Trace("SampleCalc ERROR GetCarrierCount: positions per carrier must be 1 or more, got ", i_intPositionsPerCarrier);
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// GetSamplesOnCarrier
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   How many samples go on carrier number N, when carriers are filled
+//   one after the other (carrier 1 full, then carrier 2 ...).
+//
+// PARAMETERS
+//   i_intSamples             (input, number)  total samples
+//   i_intPositionsPerCarrier (input, number)  24 or 32
+//   i_intCarrierNumber       (input, number)  1 = first carrier
+//
+// RETURNS (number)
+//   40, 24, carrier 1 -> 24     carrier 2 -> 16     carrier 3 -> 0
+//   -1 if positions or carrier number is less than 1
+// ---------------------------------------------------------------------
+function GetSamplesOnCarrier( variable i_intSamples, variable i_intPositionsPerCarrier, variable i_intCarrierNumber ) variable
+{
+    variable intResult;
+
+    intResult = CountOnUnit(i_intSamples, i_intPositionsPerCarrier, i_intCarrierNumber);
+    if (intResult < 0)
+    {
+        Trace("SampleCalc ERROR GetSamplesOnCarrier: positions and carrier number must be 1 or more");
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// GetLoadPattern
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Text with the positions to load on carrier N, separated by commas,
+//   e.g. "1,2,3,...,16". Same format LoadWithArrayAndSequence builds
+//   for the Load Carrier step (positions to scan / load).
+//
+// PARAMETERS
+//   i_intSamples             (input, number)  total samples
+//   i_intPositionsPerCarrier (input, number)  24 or 32
+//   i_intCarrierNumber       (input, number)  1 = first carrier
+//
+// RETURNS (text)
+//   40, 24, carrier 2 -> "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"
+//   40, 24, carrier 3 -> ""   (nothing to load on this carrier)
+//   ""  also when an input makes no sense (trace shows the error)
+// ---------------------------------------------------------------------
+function GetLoadPattern( variable i_intSamples, variable i_intPositionsPerCarrier, variable i_intCarrierNumber ) variable
+{
+    variable intCount;
+    variable intPos;
+    variable strPattern;
+
+    strPattern = "";
+    intCount = CountOnUnit(i_intSamples, i_intPositionsPerCarrier, i_intCarrierNumber);
+    if (intCount < 0)
+    {
+        Trace("SampleCalc ERROR GetLoadPattern: positions and carrier number must be 1 or more");
+        return (strPattern);
+    }
+
+    intPos = 1;
+    while (intPos <= intCount)
+    {
+        if (intPos > 1)
+        {
+            strPattern = strPattern + ",";
+        }
+        strPattern = strPattern + IStr(intPos);
+        intPos = intPos + 1;
+    }
+    return (strPattern);
+}
+
+// ---------------------------------------------------------------------
+// GetCarrierAndPosition
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   For sample number N: on which carrier and at which position it is.
+//   Useful for dialogs and reports ("sample 25 = carrier 2 pos 1").
+//
+// PARAMETERS
+//   i_intSampleNumber        (input, number)  1 = first sample
+//   i_intPositionsPerCarrier (input, number)  24 or 32
+//   o_intCarrier             (output, number) carrier number, from 1
+//   o_intPosition            (output, number) position on that carrier, from 1
+//
+// RETURNS (number)
+//   1 = OK,  0 = wrong input (outputs are then 0)
+//   sample 25, 24 pos -> carrier 2, position 1
+//   sample 25, 32 pos -> carrier 1, position 25
+// ---------------------------------------------------------------------
+function GetCarrierAndPosition( variable i_intSampleNumber, variable i_intPositionsPerCarrier,
+                                variable & o_intCarrier, variable & o_intPosition ) variable
+{
+    o_intCarrier = 0;
+    o_intPosition = 0;
+
+    if ((i_intSampleNumber < 1) || (i_intPositionsPerCarrier < 1))
+    {
+        Trace("SampleCalc ERROR GetCarrierAndPosition: sample number and positions must be 1 or more");
+        return (0);
+    }
+
+    o_intCarrier = 1;
+    o_intPosition = i_intSampleNumber;
+    while (o_intPosition > i_intPositionsPerCarrier)
+    {
+        o_intPosition = o_intPosition - i_intPositionsPerCarrier;
+        o_intCarrier = o_intCarrier + 1;
+    }
+    return (1);
+}
+
+// ---------------------------------------------------------------------
+// GetPlateCount
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Number of plates needed for a number of samples.
+//
+// PARAMETERS
+//   i_intSamples       (input, number)  total samples
+//   i_intWellsPerPlate (input, number)  96, 384, or fewer if you leave
+//                                       wells free for controls (e.g. 94)
+//
+// RETURNS (number)
+//   100, 96 -> 2     96, 96 -> 1     0 -> 0
+//   -1 if i_intWellsPerPlate is less than 1
+// ---------------------------------------------------------------------
+function GetPlateCount( variable i_intSamples, variable i_intWellsPerPlate ) variable
+{
+    variable intResult;
+
+    intResult = CeilDiv(i_intSamples, i_intWellsPerPlate);
+    if (intResult < 0)
+    {
+        Trace("SampleCalc ERROR GetPlateCount: wells per plate must be 1 or more, got ", i_intWellsPerPlate);
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// GetSamplesOnPlate
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   How many samples go on plate number N (plates filled one after
+//   the other).
+//
+// PARAMETERS
+//   i_intSamples       (input, number)  total samples
+//   i_intWellsPerPlate (input, number)  e.g. 96
+//   i_intPlateNumber   (input, number)  1 = first plate
+//
+// RETURNS (number)
+//   100, 96, plate 1 -> 96     plate 2 -> 4     plate 3 -> 0
+//   -1 if wells or plate number is less than 1
+// ---------------------------------------------------------------------
+function GetSamplesOnPlate( variable i_intSamples, variable i_intWellsPerPlate, variable i_intPlateNumber ) variable
+{
+    variable intResult;
+
+    intResult = CountOnUnit(i_intSamples, i_intWellsPerPlate, i_intPlateNumber);
+    if (intResult < 0)
+    {
+        Trace("SampleCalc ERROR GetSamplesOnPlate: wells and plate number must be 1 or more");
+    }
+    return (intResult);
+}
+
+// ---------------------------------------------------------------------
+// RoundUpToMultiple
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Rounds a number UP to the next multiple, e.g. to fill whole columns
+//   when you pipette with 8 channels.
+//
+// PARAMETERS
+//   i_intValue    (input, number)  e.g. number of samples
+//   i_intMultiple (input, number)  e.g. 8
+//
+// RETURNS (number)
+//   37, 8 -> 40     40, 8 -> 40     0, 8 -> 0
+//   -1 if i_intMultiple is less than 1
+// ---------------------------------------------------------------------
+function RoundUpToMultiple( variable i_intValue, variable i_intMultiple ) variable
+{
+    variable intUnits;
+
+    intUnits = CeilDiv(i_intValue, i_intMultiple);
+    if (intUnits < 0)
+    {
+        Trace("SampleCalc ERROR RoundUpToMultiple: multiple must be 1 or more, got ", i_intMultiple);
+        return (-1);
+    }
+    return (intUnits * i_intMultiple);
+}
+
+// ---------------------------------------------------------------------
+// CheckSampleCount
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Checks a number of samples typed or chosen by the operator, and
+//   gives a readable message for a dialog when it is not allowed.
+//
+// PARAMETERS
+//   i_intSamples    (input, number)  value to check
+//   i_intMin        (input, number)  smallest allowed, e.g. 1 or 8
+//   i_intMax        (input, number)  largest allowed, e.g. 96
+//   i_intMultipleOf (input, number)  e.g. 8 = only full columns,
+//                                    0 or 1 = no such rule
+//   o_strMessage    (output, text)   "" when OK, otherwise the reason,
+//                                    e.g. "41 samples: must be a multiple of 8."
+//
+// RETURNS (number)
+//   1 = allowed,  0 = not allowed (show o_strMessage, ask again)
+//
+// EXAMPLE IN A METHOD (inside your dialog loop)
+//   intOK = CheckSampleCount(t_intNumberOfSamples, 8, 96, 8, strMsg)
+//   If (intOK is equal to 1) -> Break
+//   Else -> show strMsg in a dialog, loop asks again
+// ---------------------------------------------------------------------
+function CheckSampleCount( variable i_intSamples, variable i_intMin, variable i_intMax,
+                           variable i_intMultipleOf, variable & o_strMessage ) variable
+{
+    variable intRest;
+
+    o_strMessage = "";
+
+    if (i_intSamples < i_intMin)
+    {
+        o_strMessage = IStr(i_intSamples) + " samples: the minimum is " + IStr(i_intMin) + ".";
+        return (0);
+    }
+    if (i_intSamples > i_intMax)
+    {
+        o_strMessage = IStr(i_intSamples) + " samples: the maximum is " + IStr(i_intMax) + ".";
+        return (0);
+    }
+    if (i_intMultipleOf > 1)
+    {
+        intRest = i_intSamples;
+        while (intRest >= i_intMultipleOf)
+        {
+            intRest = intRest - i_intMultipleOf;
+        }
+        if (intRest != 0)
+        {
+            o_strMessage = IStr(i_intSamples) + " samples: must be a multiple of " + IStr(i_intMultipleOf) + ".";
+            return (0);
+        }
+    }
+    return (1);
+}
+
+} // namespace SAMPLECALC
+
+#endif // __SAMPLECALC_HSL__

@@ -1,0 +1,131 @@
+// =====================================================================
+// NormPool_Test.hsl   (test method for the NormPool library)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Reads NormPool_TestWorklist.csv (47 samples: your 40 real FluorEye
+//   concentrations + 7 special cases), runs the calculations, shows the
+//   summary dialog, writes a report and checks known results.
+//   Trace: PASS / FAIL per check, then
+//       "NormPool test finished: 0 FAILED of 23 checks"
+//   No deck, no pipetting: it only calculates (sequences are tested
+//   later in the real method).
+//
+// FILES
+//   Worklist: C:\Program Files (x86)\Hamilton\Methods\ApiTest\NormPool_TestWorklist.csv
+//   Report  : C:\Program Files (x86)\Hamilton\LogFiles\NormPool_Test_report.csv
+//
+// HOW TO RUN
+//   Run Control: open this .hsl file and start it (simulation is fine).
+// =====================================================================
+
+namespace _Method { #include "NormPool.hsl" }
+
+variable g_intFail;
+variable g_intTotal;
+
+namespace _Method {
+
+function Check( variable i_strName, variable i_got, variable i_expected ) void
+{
+    g_intTotal = g_intTotal + 1;
+    if (i_got == i_expected)
+    {
+        Trace("PASS  ", i_strName, " = ", i_got);
+    }
+    else
+    {
+        g_intFail = g_intFail + 1;
+        Trace("FAIL  ", i_strName, " = ", i_got, "   expected ", i_expected);
+    }
+}
+
+method main(  ) void
+{
+    variable strFile;
+    variable strMsg;
+    variable intRead;
+    variable intOK;
+    variable intPooled;
+    variable intExcluded;
+    variable intWritten;
+    variable arrSampleID[];
+    variable arrSourcePos[];
+    variable arrNormWell[];
+    variable arrConc[];
+    variable arrOrigVol[];
+    variable arrFinalVol[];
+    variable arrFinalConc[];
+    variable arrPoolWell[];
+    variable arrPoolVol[];
+    variable arrSampleVol[];
+    variable arrDiluentVol[];
+    variable arrPredilFactor[];
+    variable arrPredilSampleVol[];
+    variable arrPredilDiluentVol[];
+    variable arrStatus[];
+    variable arrPoolStatus[];
+    variable arrPoolWells[];
+    variable arrPoolTotals[];
+    variable arrPoolCounts[];
+
+    g_intFail = 0;
+    g_intTotal = 0;
+    Trace("NormPool test started");
+
+    strFile = "C:\\Program Files (x86)\\Hamilton\\Methods\\ApiTest\\NormPool_TestWorklist.csv";
+    intRead = NORMPOOL::ReadWorklist(strFile, ";", arrSampleID, arrSourcePos, arrNormWell, arrConc,
+                                     arrOrigVol, arrFinalVol, arrFinalConc, arrPoolWell, arrPoolVol, strMsg);
+    Check("ReadWorklist samples", intRead, 47);
+    Check("ReadWorklist message", strMsg, "");
+    if (intRead < 1)
+    {
+        Trace("NormPool test STOPPED: worklist not read. ", strMsg);
+    }
+    else
+    {
+    Check("row 1 Sample_ID", arrSampleID.GetAt(0), "S1");
+    Check("row 1 concentration", arrConc.GetAt(0), 65.56);
+    Check("row 41 Pool_Well", arrPoolWell.GetAt(40), "H1");
+
+    // min 2 uL, 5 uL after pre-dilution, 10 uL dead volume, max 200 uL per well
+    intOK = NORMPOOL::CalcNormalization(arrConc, arrOrigVol, arrFinalVol, arrFinalConc, arrNormWell,
+                                        2, 5, 10, 200, 200,
+                                        arrSampleVol, arrDiluentVol, arrPredilFactor,
+                                        arrPredilSampleVol, arrPredilDiluentVol, arrStatus);
+    Check("normalization OK samples", intOK, 44);
+    Check("S1 sample uL", arrSampleVol.GetAt(0), 5.7);
+    Check("S1 diluent uL", arrDiluentVol.GetAt(0), 44.3);
+    Check("S1 status", arrStatus.GetAt(0), "OK");
+    Check("HIGH500 predil factor", arrPredilFactor.GetAt(40), 7);
+    Check("HIGH500 predil sample uL", arrPredilSampleVol.GetAt(40), 2.2);
+    Check("HIGH500 predil diluent uL", arrPredilDiluentVol.GetAt(40), 13.2);
+    Check("HIGH500 sample uL", arrSampleVol.GetAt(40), 5.3);
+    Check("HIGH500 diluent uL", arrDiluentVol.GetAt(40), 44.7);
+    Check("HIGH2000 predil factor", arrPredilFactor.GetAt(41), 27);
+    Check("TOOHIGH30000 status", arrStatus.GetAt(42), "Excluded - too concentrated even with pre-dilution x400");
+    Check("LOW5 status", arrStatus.GetAt(43), "Excluded - concentration too low");
+    Check("ZERO status", arrStatus.GetAt(44), "Excluded - no concentration");
+
+    // min 2 uL, max 1500 uL per pool
+    intPooled = NORMPOOL::CalcPooling(arrStatus, arrFinalVol, arrPoolWell, arrPoolVol, 2, 1500,
+                                      arrPoolStatus, arrPoolWells, arrPoolTotals, arrPoolCounts);
+    Check("samples pooled", intPooled, 42);
+    Check("number of pools", arrPoolWells.GetSize(), 5);
+    Check("POOLTINY pool status", arrPoolStatus.GetAt(45), "Excluded - pool volume below minimum");
+
+    intExcluded = NORMPOOL::ShowSummary(arrSampleID, arrSourcePos, arrStatus, arrPredilFactor,
+                                        arrPoolStatus, arrPoolWells, arrPoolTotals, arrPoolCounts);
+    Check("excluded in summary", intExcluded, 4);
+
+    intWritten = NORMPOOL::WriteReport("C:\\Program Files (x86)\\Hamilton\\LogFiles\\NormPool_Test_report.csv",
+                                       arrSampleID, arrSourcePos, arrNormWell, arrConc, arrFinalConc, arrFinalVol,
+                                       arrPredilFactor, arrPredilSampleVol, arrPredilDiluentVol,
+                                       arrSampleVol, arrDiluentVol, arrStatus,
+                                       arrPoolWell, arrPoolVol, arrPoolStatus);
+    Check("report written", intWritten, 1);
+    }
+
+    Trace("NormPool test finished: ", g_intFail, " FAILED of ", g_intTotal, " checks");
+}
+
+} // namespace _Method

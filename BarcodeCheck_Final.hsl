@@ -1,0 +1,665 @@
+// =====================================================================
+// BarcodeCheck.hsl
+// ---------------------------------------------------------------------
+// WHAT IT IS
+//   HSL library with 4 functions for barcode checks in VENUS methods:
+//     1. CompareBarcodeArrays : checks that every elution tube has the
+//                               same barcode as its sample tube, line
+//                               by line, and makes a report.
+//     1b. CompareBarcodeArraysMixed : same, for runs with 2 sample tube
+//                               types (e.g. 8 x 9 mL tubes + 16 x 3 mL tubes)
+//     1c. JoinArrays          : joins 2 barcode arrays into 1 (mixed runs)
+//     2. GenerateBarcodes     : makes fake barcodes (Test01, Test02 ...)
+//                               to test the method in SIMULATION, where
+//                               the simulator barcodes are not unique.
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\BarcodeCheck.hsl
+//
+// HOW TO USE IT IN A METHOD
+//   1. Import the library in the Method Editor (like any HSL library).
+//   2. Drag the function steps into the method.
+//   3. Fill in the parameters (see the notes above each function).
+//
+// NAMING USED IN THIS FILE
+//   i_   = input  (you give the value to the function)
+//   o_   = output (the function fills it, you read it after the step)
+//   arr  = array, str = text, int = whole number, bln = yes/no (1/0)
+//
+// IMPORTANT ABOUT THE ARRAYS
+//   The barcode arrays must be in LOADING ORDER, the way
+//   LOADWITHARRAYANDSEQUENCE::LoadWithArrayAndSequence fills them:
+//   carrier 1 pos 1, 2, 3 ... then carrier 2 pos 1, 2, 3 ...
+//   LoadWithArrayAndSequence only adds tubes WITH a barcode. If a real
+//   tube has no barcode read, it is skipped and all the lines after it
+//   move up by one, so the compare will show many mismatches from there.
+//
+// EXAMPLE ORDER IN THE METHOD
+//   1. LoadWithArrayAndSequence (samples)  -> Arr_Barcode_Samples
+//   2. LoadWithArrayAndSequence (elutions) -> Arr_Barcode_Elutions
+//   3. if (g_simulation == 1)
+//        GenerateBarcodes("Test01", t_intNumberOfSamples, Arr_Barcode_Samples, 0, "")
+//        GenerateBarcodes("Test01", t_intNumberOfSamples, Arr_Barcode_Elutions, 0, "")
+//      (to test a wrong barcode, see i_intReplacePosition below)
+//   4. intResult = CompareBarcodeArrays(Arr_Barcode_Samples, Arr_Barcode_Elutions,
+//                     Arr_Mismatch, strReport, 24, 32, 1)
+//      (last parameter 1 = show an error dialog automatically
+//       when a problem is found)
+// =====================================================================
+
+#ifndef __BARCODECHECK_HSL__
+#define __BARCODECHECK_HSL__ 1
+
+// Hamilton standard string library (StrGetLength, StrMid, StrLeft,
+// StrRight, StrIsDigit, StrIVal), used by GenerateBarcodes.
+#include "HSLStrLib.hsl"
+
+namespace BARCODECHECK {
+
+// ---------------------------------------------------------------------
+// GetCarrierPositionText   (private helper, not visible in the method)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Turns a line number of the barcode array into carrier and position
+//   text, so you can find the tube on the deck.
+//
+// PARAMETERS
+//   i_intIndex       (input, number)
+//       Line in the array, counted from 0 (0 = first tube).
+//   i_intCarrierSize (input, number, 24 or 32)
+//       How many positions one carrier has.
+//
+// RETURNS
+//   Text like "Carrier 2 / Pos 1".
+//   Example: index 24 with 24-pos carriers -> "Carrier 2 / Pos 1"
+//            index 24 with 32-pos carriers -> "Carrier 1 / Pos 25"
+// ---------------------------------------------------------------------
+private function GetCarrierPositionText( variable i_intIndex, variable i_intCarrierSize ) variable
+{
+    variable intCarrier;
+    variable intPos;
+
+    intCarrier = 1;
+    intPos = i_intIndex;
+    while (intPos >= i_intCarrierSize)
+    {
+        intPos = intPos - i_intCarrierSize;
+        intCarrier = intCarrier + 1;
+    }
+
+    return ("Carrier " + IStr(intCarrier) + " / Pos " + IStr(intPos + 1));
+}
+
+// ---------------------------------------------------------------------
+// GetSampleText   (private helper, not visible in the method)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Carrier and position text for a SAMPLE line. Works for one tube
+//   type, and for mixed runs (first tube type, then the second one).
+//
+// PARAMETERS
+//   i_intIndex        line in the array, counted from 0
+//   i_intFirstType    positions per carrier of the first tube type (24 or 32)
+//   i_intFirstCount   how many samples are on the first tube type
+//                     (0 = only one tube type, no mixed run)
+//   i_intSecondType   positions per carrier of the second tube type
+//
+// RETURNS
+//   One type : "Carrier 2 / Pos 1"
+//   Mixed    : "24-pos Carrier 1 / Pos 3"  or  "32-pos Carrier 1 / Pos 5"
+//   (in a mixed run the second tube type starts again at carrier 1 / pos 1)
+// ---------------------------------------------------------------------
+private function GetSampleText( variable i_intIndex, variable i_intFirstType,
+                                variable i_intFirstCount, variable i_intSecondType ) variable
+{
+    if (i_intFirstCount <= 0)
+    {
+        return (GetCarrierPositionText(i_intIndex, i_intFirstType));
+    }
+    if (i_intIndex < i_intFirstCount)
+    {
+        return (IStr(i_intFirstType) + "-pos " + GetCarrierPositionText(i_intIndex, i_intFirstType));
+    }
+    return (IStr(i_intSecondType) + "-pos " + GetCarrierPositionText(i_intIndex - i_intFirstCount, i_intSecondType));
+}
+
+// ---------------------------------------------------------------------
+// CompareCore   (private helper, not visible in the method)
+//   The compare itself, used by CompareBarcodeArrays and
+//   CompareBarcodeArraysMixed. i_intFirstCount = 0 means one tube type.
+// ---------------------------------------------------------------------
+private function CompareCore( variable & i_arrSamples[],
+                              variable & i_arrElutions[],
+                              variable & o_arrMismatchPositions[],
+                              variable & o_strReport,
+                              variable i_intSampleCarrierType,
+                              variable i_intElutionCarrierType,
+                              variable i_blnShowDialog,
+                              variable i_intFirstCount,
+                              variable i_intSecondCarrierType ) variable
+{
+    variable strSampleCarriers;
+    variable intCountSamples;
+    variable intCountElutions;
+    variable intMax;
+    variable intIndex;
+    variable intProblems;
+    variable strSample;
+    variable strElution;
+    variable strLine;
+    variable strDialogText;
+    variable strDialogTitle;
+    variable intMaxDialogLines;
+    variable intDialogLines;
+    dialog   dlgReport;
+
+    // dialog settings: list max 20 wrong lines in the dialog
+    intMaxDialogLines = 20;
+    intDialogLines    = 0;
+    strDialogText     = "";
+    strDialogTitle    = "Barcode check FAILED";
+
+    // text for the trace and the dialog header
+    strSampleCarriers = IStr(i_intSampleCarrierType) + " pos carriers";
+    if (i_intFirstCount > 0)
+    {
+        strSampleCarriers = IStr(i_intFirstCount) + " on " + IStr(i_intSampleCarrierType) + " pos + rest on "
+                          + IStr(i_intSecondCarrierType) + " pos carriers";
+    }
+
+    // start with empty outputs
+    o_arrMismatchPositions.SetSize(0);
+    o_strReport = "";
+    intProblems = 0;
+
+    // check the carrier types first
+    if ((i_intSampleCarrierType != 24) && (i_intSampleCarrierType != 32))
+    {
+        o_strReport = "BarcodeCheck: wrong sample carrier type (" + IStr(i_intSampleCarrierType) + "). Use 24 or 32.";
+        Trace(o_strReport);
+        if (i_blnShowDialog == 1)
+        {
+            dlgReport.SetOutput(o_strReport + "\n\nThe barcodes were NOT compared.\nPlease check the parameters of the CompareBarcodeArrays step.");
+            dlgReport.ShowOutput("Barcode check ERROR", hslOKOnly | hslError | hslDefButton1, hslInfinite);
+        }
+        return (-1);
+    }
+
+    if ((i_intFirstCount > 0) && (i_intSecondCarrierType != 24) && (i_intSecondCarrierType != 32))
+    {
+        o_strReport = "BarcodeCheck: wrong second sample carrier type (" + IStr(i_intSecondCarrierType) + "). Use 24 or 32.";
+        Trace(o_strReport);
+        if (i_blnShowDialog == 1)
+        {
+            dlgReport.SetOutput(o_strReport + "\n\nThe barcodes were NOT compared.\nPlease check the parameters of the CompareBarcodeArraysMixed step.");
+            dlgReport.ShowOutput("Barcode check ERROR", hslOKOnly | hslError | hslDefButton1, hslInfinite);
+        }
+        return (-1);
+    }
+
+    if ((i_intElutionCarrierType != 24) && (i_intElutionCarrierType != 32))
+    {
+        o_strReport = "BarcodeCheck: wrong elution carrier type (" + IStr(i_intElutionCarrierType) + "). Use 24 or 32.";
+        Trace(o_strReport);
+        if (i_blnShowDialog == 1)
+        {
+            dlgReport.SetOutput(o_strReport + "\n\nThe barcodes were NOT compared.\nPlease check the parameters of the CompareBarcodeArrays step.");
+            dlgReport.ShowOutput("Barcode check ERROR", hslOKOnly | hslError | hslDefButton1, hslInfinite);
+        }
+        return (-1);
+    }
+
+    // how many barcodes on each side; loop over the longer one
+    intCountSamples  = i_arrSamples.GetSize();
+    intCountElutions = i_arrElutions.GetSize();
+
+    intMax = intCountSamples;
+    if (intCountElutions > intMax)
+    {
+        intMax = intCountElutions;
+    }
+
+    Trace("BarcodeCheck: samples = ", intCountSamples, " (", strSampleCarriers, ") / elutions = ", intCountElutions, " (", i_intElutionCarrierType, " pos carriers)");
+
+    // different number of barcodes = something is missing on one side
+    if (intCountSamples != intCountElutions)
+    {
+        o_strReport = "WARNING: " + IStr(intCountSamples) + " sample barcodes but " + IStr(intCountElutions) + " elution barcodes.\n";
+    }
+
+    // compare line by line (intIndex 0 = line 1)
+    intIndex = 0;
+    while (intIndex < intMax)
+    {
+        // if one array is shorter, that side shows as <missing>
+        strSample  = "<missing>";
+        strElution = "<missing>";
+
+        if (intIndex < intCountSamples)
+        {
+            strSample = i_arrSamples.GetAt(intIndex);
+        }
+        if (intIndex < intCountElutions)
+        {
+            strElution = i_arrElutions.GetAt(intIndex);
+        }
+
+        if ((strSample == "") || (strElution == "") || (strSample != strElution))
+        {
+            intProblems = intProblems + 1;
+            o_arrMismatchPositions.AddAsLast(intIndex + 1);
+
+            strLine = "Line " + IStr(intIndex + 1)
+                    + ": Sample (" + GetSampleText(intIndex, i_intSampleCarrierType, i_intFirstCount, i_intSecondCarrierType) + ") [" + strSample + "]"
+                    + "  /  Elution (" + GetCarrierPositionText(intIndex, i_intElutionCarrierType) + ") [" + strElution + "]";
+            o_strReport = o_strReport + strLine + "\n";
+            Trace("BarcodeCheck MISMATCH ", strLine);
+
+            // same line, in an easier to read layout for the dialog
+            if (intDialogLines < intMaxDialogLines)
+            {
+                strDialogText = strDialogText
+                    + "Line " + IStr(intIndex + 1) + "\n"
+                    + "      Sample  :  " + GetSampleText(intIndex, i_intSampleCarrierType, i_intFirstCount, i_intSecondCarrierType) + "      [" + strSample + "]\n"
+                    + "      Elution :  " + GetCarrierPositionText(intIndex, i_intElutionCarrierType) + "      [" + strElution + "]\n\n";
+                intDialogLines = intDialogLines + 1;
+            }
+        }
+
+        intIndex = intIndex + 1;
+    }
+
+    if (intProblems == 0)
+    {
+        o_strReport = "All " + IStr(intMax) + " barcodes match.";
+    }
+
+    Trace("BarcodeCheck: problems found = ", intProblems);
+
+    // automatic error dialog when something is wrong
+    if ((i_blnShowDialog == 1) && (intProblems > 0))
+    {
+        strDialogText = IStr(intProblems) + " barcode problem(s) found\n"
+            + "Samples: " + IStr(intCountSamples) + " (" + strSampleCarriers + ")     "
+            + "Elutions: " + IStr(intCountElutions) + " (" + IStr(i_intElutionCarrierType) + " pos carriers)\n"
+            + "______________________________________________\n\n"
+            + strDialogText;
+
+        if (intProblems > intMaxDialogLines)
+        {
+            strDialogText = strDialogText + "... and " + IStr(intProblems - intMaxDialogLines)
+                + " more line(s). See the trace file for the full list.\n\n";
+        }
+
+        if (intCountSamples != intCountElutions)
+        {
+            strDialogText = strDialogText + "WARNING: the number of sample and elution barcodes is different.\n"
+                + "A missing tube or a barcode that was not read moves all the lines after it.\n\n";
+        }
+
+        strDialogText = strDialogText + "Please check these tubes before you continue.";
+
+        dlgReport.SetOutput(strDialogText);
+        dlgReport.ShowOutput(strDialogTitle, hslOKOnly | hslError | hslDefButton1, hslInfinite);
+    }
+
+    return (intProblems);
+}
+
+// ---------------------------------------------------------------------
+// CompareBarcodeArrays
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Compares the sample barcodes with the elution barcodes line by line
+//   (line 1 with line 1, line 2 with line 2 ...). Every line that is not
+//   the same is added to a list and to a text report.
+//
+// WHEN TO USE IT
+//   After ALL the LoadWithArrayAndSequence steps (samples AND elutions),
+//   and in simulation after the GenerateBarcodes steps.
+//
+// PARAMETERS
+//   i_arrSamples            (input, array of text)
+//       Barcodes of the sample tubes, in loading order.
+//       Example: Arr_Barcode_Samples
+//
+//   i_arrElutions           (input, array of text)
+//       Barcodes of the elution tubes, in loading order.
+//       Example: Arr_Barcode_Elutions
+//
+//   o_arrMismatchPositions  (output, array of numbers)
+//       The function fills it with the line numbers that have a problem,
+//       counted from 1. Empty when everything matches.
+//       Example: Arr_Mismatch -> 25, 26, 27 ...
+//       Create it as an empty array variable in the method.
+//
+//   o_strReport             (output, text)
+//       The function writes a readable report you can show in a dialog.
+//       All OK : "All 40 barcodes match."
+//       Problem: "Line 25: Sample (Carrier 2 / Pos 1) [ABC123]
+//                  /  Elution (Carrier 1 / Pos 25) [XYZ999]"
+//       Example: strReport
+//
+//   i_intSampleCarrierType  (input, number: 24 or 32)
+//       How many positions one SAMPLE carrier has. Depends on the tube
+//       type the customer chose. Only used to write carrier/position
+//       in the report.
+//       Example: 24 (9 mL tubes) or 32 (3 mL tubes), or a variable.
+//
+//   i_intElutionCarrierType (input, number: 24 or 32)
+//       How many positions one ELUTION carrier has.
+//       Example: 32
+//
+//   i_blnShowDialog         (input, yes/no: 1 or 0)
+//       1 = when a problem is found (or a wrong carrier type is given),
+//           show an ERROR dialog automatically with every wrong line:
+//           line number, carrier/position and barcode of both tubes.
+//           The method waits until the operator presses OK.
+//           Max 20 lines are listed; if there are more, the dialog
+//           says how many more and the full list is in the trace.
+//       0 = no dialog, only o_strReport and the trace.
+//       When everything matches, no dialog is shown.
+//       Example: 1
+//
+// RETURNS (number)
+//   0      = all barcodes match
+//   1 or more = how many lines have a problem
+//   -1     = wrong carrier type (not 24 or 32), nothing was compared,
+//            o_strReport says which one is wrong
+//
+// A LINE IS A PROBLEM WHEN
+//   - the two barcodes are different, or
+//   - one of them is empty, or
+//   - one array is longer than the other (shown as <missing>)
+//
+// TRACE
+//   Every mismatch and the final count are also written to the trace
+//   file, starting with "BarcodeCheck".
+//
+// AFTER THE DIALOG
+//   The function only shows the problem; it does not stop the method.
+//   To stop or ask the operator, add an If step on the return value
+//   after this step (e.g. if intResult != 0 -> Abort).
+// ---------------------------------------------------------------------
+function CompareBarcodeArrays( variable & i_arrSamples[],
+                               variable & i_arrElutions[],
+                               variable & o_arrMismatchPositions[],
+                               variable & o_strReport,
+                               variable i_intSampleCarrierType,
+                               variable i_intElutionCarrierType,
+                               variable i_blnShowDialog ) variable
+{
+    return (CompareCore(i_arrSamples, i_arrElutions, o_arrMismatchPositions, o_strReport,
+                        i_intSampleCarrierType, i_intElutionCarrierType, i_blnShowDialog, 0, 0));
+}
+
+// ---------------------------------------------------------------------
+// CompareBarcodeArraysMixed   (two sample tube types in one run)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Same check as CompareBarcodeArrays, for a run with BOTH tube types:
+//   the first samples are on one carrier type (e.g. 9 mL tubes, 24 pos),
+//   the rest on the other carrier type (e.g. 3 mL tubes, 32 pos).
+//   Only the carrier / position text in the report and dialog is
+//   different: each sample line shows the right carrier type.
+//
+// WHEN TO USE IT
+//   After JoinArrays made ONE sample array (first type, then second type)
+//   and after loading the elutions. In simulation after GenerateBarcodes.
+//
+// PARAMETERS
+//   i_arrSamples            (input, array of text)
+//       All sample barcodes: first tube type, then second tube type.
+//       Example: Arr_Barcode_Samples
+//   i_arrElutions           (input, array of text)
+//       Elution barcodes, in loading order. Example: Arr_Barcode_Elutions
+//   o_arrMismatchPositions  (output, array of numbers)
+//       Line numbers with a problem, from 1. Example: Arr_Position_List
+//   o_strReport             (output, text)   Readable report. Example: StrBarcodeMismatchReport
+//   i_intFirstCarrierType   (input, 24 or 32) carrier of the FIRST samples. Example: 24
+//   i_intFirstCount         (input, number)   how many samples are on the first type.
+//                                             Example: t_intSamples9mL (8)
+//   i_intSecondCarrierType  (input, 24 or 32) carrier of the REST. Example: 32
+//   i_intElutionCarrierType (input, 24 or 32) elution carrier. Example: 32
+//   i_blnShowDialog         (input, 1 or 0)   1 = automatic error dialog
+//
+// RETURNS (number)
+//   0 = all match, 1 or more = lines with a problem, -1 = wrong carrier type
+//
+// EXAMPLE (8 samples in 9 mL tubes + 16 in 3 mL tubes)
+//   CompareBarcodeArraysMixed(Arr_Barcode_Samples, Arr_Barcode_Elutions,
+//       Arr_Position_List, StrBarcodeMismatchReport, 24, 8, 32, 32, 1)
+//   Line 10 in the dialog: "Sample : 32-pos Carrier 1 / Pos 2"
+// ---------------------------------------------------------------------
+function CompareBarcodeArraysMixed( variable & i_arrSamples[],
+                                    variable & i_arrElutions[],
+                                    variable & o_arrMismatchPositions[],
+                                    variable & o_strReport,
+                                    variable i_intFirstCarrierType,
+                                    variable i_intFirstCount,
+                                    variable i_intSecondCarrierType,
+                                    variable i_intElutionCarrierType,
+                                    variable i_blnShowDialog ) variable
+{
+    return (CompareCore(i_arrSamples, i_arrElutions, o_arrMismatchPositions, o_strReport,
+                        i_intFirstCarrierType, i_intElutionCarrierType, i_blnShowDialog,
+                        i_intFirstCount, i_intSecondCarrierType));
+}
+
+// ---------------------------------------------------------------------
+// JoinArrays
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Makes one array from two: all elements of the first array, then all
+//   elements of the second array. For mixed runs: 9 mL barcodes first,
+//   then 3 mL barcodes, so the order matches the elution tubes.
+//
+// PARAMETERS
+//   i_arrFirst   (input, array)  e.g. Arr_Barcode_9mL   (8 barcodes)
+//   i_arrSecond  (input, array)  e.g. Arr_Barcode_3mL   (16 barcodes)
+//   o_arrResult  (output, array) e.g. Arr_Barcode_Samples (24 barcodes)
+//                                It is cleared first. It may NOT be the same
+//                                variable as i_arrFirst or i_arrSecond.
+//
+// RETURNS (number) how many elements o_arrResult has
+// ---------------------------------------------------------------------
+function JoinArrays( variable & i_arrFirst[], variable & i_arrSecond[], variable & o_arrResult[] ) variable
+{
+    variable intI;
+
+    o_arrResult.SetSize(0);
+    intI = 0;
+    while (intI < i_arrFirst.GetSize())
+    {
+        o_arrResult.AddAsLast(i_arrFirst.GetAt(intI));
+        intI = intI + 1;
+    }
+    intI = 0;
+    while (intI < i_arrSecond.GetSize())
+    {
+        o_arrResult.AddAsLast(i_arrSecond.GetAt(intI));
+        intI = intI + 1;
+    }
+    Trace("BarcodeCheck JoinArrays: ", i_arrFirst.GetSize(), " + ", i_arrSecond.GetSize(), " = ", o_arrResult.GetSize());
+    return (o_arrResult.GetSize());
+}
+
+// ---------------------------------------------------------------------
+// GenerateBarcodes   (for SIMULATION tests)
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Makes a list of fake barcodes that count up from the first one you
+//   give. The simulator restarts its barcodes on every carrier
+//   (Barcode01 ... on each carrier), so a compare in simulation shows
+//   false mismatches. With this function both arrays get the same,
+//   unique barcodes.
+//
+// WHEN TO USE IT
+//   AFTER all the LoadWithArrayAndSequence steps (the loads clear the
+//   arrays and would overwrite your fake barcodes), BEFORE
+//   CompareBarcodeArrays, and only inside  if (g_simulation == 1)
+//   so it never replaces real barcodes on a real run.
+//   Use it 2 times: once for the samples, once for the elutions.
+//
+// PARAMETERS
+//   i_strFirstBarcode (input, text)
+//       The first barcode. The number at the end is counted up and
+//       keeps its leading zeros.
+//       "Test01"  -> Test01, Test02 ... Test40
+//       "S0001"   -> S0001, S0002 ... S0040
+//       "Test"    -> no number at the end, starts at Test01
+//       "Test01" with 150 barcodes continues Test99, Test100, Test101
+//       Tip: start the elutions at "Test02" to test that the compare
+//       finds mismatches.
+//
+//   i_intCount        (input, number)
+//       How many barcodes to make. Use the same value for samples and
+//       elutions.
+//       Example: t_intNumberOfSamples (40 -> Test01 to Test40)
+//
+//   o_arrBarcodes     (output, array of text)
+//       The array to fill. It is cleared first, then filled.
+//       Example: Arr_Barcode_Samples  or  Arr_Barcode_Elutions
+//
+//   i_intReplacePosition (input, number)
+//       Put a WRONG barcode on purpose at this position, to test that
+//       CompareBarcodeArrays finds the problem. Counted from 1.
+//       0 = no replacement (normal use).
+//       For the LAST position use the same value as i_intCount
+//       (e.g. t_intNumberOfSamples).
+//       Example: list Savvas01 to Savvas96, position 96
+//                -> Savvas96 is replaced by i_strReplaceBarcode
+//
+//   i_strReplaceBarcode  (input, text)
+//       The wrong barcode to put at i_intReplacePosition.
+//       Not used when i_intReplacePosition is 0 (pass "").
+//       Example: "SavvasWrongBarcode"
+//
+//   TEST EXAMPLE
+//       Samples : GenerateBarcodes("Savvas01", 96, Arr_Barcode_Samples, 0, "")
+//       Elutions: GenerateBarcodes("Savvas01", 96, Arr_Barcode_Elutions, 96, "SavvasWrongBarcode")
+//       -> CompareBarcodeArrays reports: problems found = 1 (Line 96)
+//
+// RETURNS (number)
+//   How many barcodes were made (same as i_intCount),
+//   -1 if i_intCount is 0 or less (the array stays empty).
+//   A replace position that does not exist (bigger than i_intCount or
+//   less than 0) is ignored and a warning is written to the trace.
+//
+// TRACE
+//   Writes "GenerateBarcodes: 40 barcodes from Test01 to Test40"
+//   and, when a barcode is replaced,
+//   "GenerateBarcodes: position 40 replaced: Test40 -> WrongBC".
+// ---------------------------------------------------------------------
+function GenerateBarcodes( variable i_strFirstBarcode,
+                           variable i_intCount,
+                           variable & o_arrBarcodes[],
+                           variable i_intReplacePosition,
+                           variable i_strReplaceBarcode ) variable
+{
+    variable strFirst;
+    variable strPrefix;
+    variable strNumber;
+    variable strChar;
+    variable strZero;
+    variable strNew;
+    variable intLength;
+    variable intIndex;
+    variable intDigits;
+    variable intStartNumber;
+    variable intWidth;
+    variable intCounter;
+    variable blnSearching;
+    variable strOld;
+
+    // start with an empty array
+    o_arrBarcodes.SetSize(0);
+
+    if (i_intCount < 1)
+    {
+        Trace("GenerateBarcodes: count must be 1 or more, got ", i_intCount);
+        return (-1);
+    }
+
+    strFirst  = i_strFirstBarcode;
+    strZero   = "0";
+    intLength = StrGetLength(strFirst);
+
+    // count the digits at the end of the first barcode
+    // ("Test01" -> 2 digits, prefix "Test", start number 1)
+    intDigits = 0;
+    intIndex = intLength - 1;
+    blnSearching = 1;
+    while (blnSearching == 1)
+    {
+        if (intIndex < 0)
+        {
+            blnSearching = 0;
+        }
+        else
+        {
+            strChar = StrMid(strFirst, intIndex, 1);
+            if (StrIsDigit(strChar))
+            {
+                intDigits = intDigits + 1;
+                intIndex = intIndex - 1;
+            }
+            else
+            {
+                blnSearching = 0;
+            }
+        }
+    }
+
+    // split into prefix text + start number + number width
+    if (intDigits == 0)
+    {
+        strPrefix = strFirst;
+        intStartNumber = 1;
+        intWidth = 2;
+    }
+    else
+    {
+        strPrefix = StrLeft(strFirst, intLength - intDigits);
+        strNumber = StrRight(strFirst, intDigits);
+        intStartNumber = StrIVal(strNumber);
+        intWidth = intDigits;
+    }
+
+    // build each barcode: prefix + number with leading zeros
+    intCounter = 0;
+    while (intCounter < i_intCount)
+    {
+        strNumber = IStr(intStartNumber + intCounter);
+        while (StrGetLength(strNumber) < intWidth)
+        {
+            strNumber = strZero + strNumber;
+        }
+        strNew = strPrefix + strNumber;
+        o_arrBarcodes.AddAsLast(strNew);
+        intCounter = intCounter + 1;
+    }
+
+    Trace("GenerateBarcodes: ", i_intCount, " barcodes from ", o_arrBarcodes.GetAt(0), " to ", o_arrBarcodes.GetAt(i_intCount - 1));
+
+    // optional: replace one barcode with a wrong one (0 = no replacement)
+    if (i_intReplacePosition != 0)
+    {
+        if ((i_intReplacePosition >= 1) && (i_intReplacePosition <= i_intCount))
+        {
+            strOld = o_arrBarcodes.GetAt(i_intReplacePosition - 1);
+            o_arrBarcodes.SetAt(i_intReplacePosition - 1, i_strReplaceBarcode);
+            Trace("GenerateBarcodes: position ", i_intReplacePosition, " replaced: ", strOld, " -> ", i_strReplaceBarcode);
+        }
+        else
+        {
+            Trace("GenerateBarcodes: WARNING replace position ", i_intReplacePosition, " does not exist (use 1 to ", i_intCount, ", or 0 for no replacement). Nothing replaced.");
+        }
+    }
+
+    return (i_intCount);
+}
+
+} // namespace BARCODECHECK
+
+#endif // __BARCODECHECK_HSL__

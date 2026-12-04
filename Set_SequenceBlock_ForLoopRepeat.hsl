@@ -1,0 +1,111 @@
+// =====================================================================
+// Set_SequenceBlock_ForLoopRepeat.hsl
+// ---------------------------------------------------------------------
+// Made by Savvas
+//
+// WHAT IT IS
+//   Universal helper for pipetting loops that work in blocks of positions
+//   (for example 8 channels = 8 positions = one plate column).
+//   It sets the current position AND the end position of a sequence to
+//   exactly one block, calculated from the loop number.
+//
+// WHY
+//   With "Sequence counting: Automatic" the next step starts where the
+//   last step stopped. After an error recovery like Exclude, VENUS can
+//   count a different number of positions, and every following step is
+//   shifted (example: second dispense goes to B2 to A3 instead of A2 to H2).
+//   With this function each step gets its positions from the loop number,
+//   so an Exclude can never move the next steps.
+//   Use it with "Sequence counting: Manually" in the pipetting step.
+//
+// HOW THE POSITION IS CALCULATED
+//   block number (0 = first) = (loop - 1) x repeats per loop + (repeat - 1)
+//   start position           = first position + block number x block size
+//   end position             = start position + block size - 1
+//                              (never more than the last position of the sequence)
+//
+//   Example, 500 uL = 2 x 250 uL per sample, 8 channels:
+//     source tubes : SetBlock(tubes, 1, loop, 1, 1, 8)
+//                    loop 1 = tubes 1-8, loop 2 = tubes 9-16 ...
+//     dispense 1   : SetBlock(plate, 1, loop, 1, 2, 8)
+//                    loop 1 = column 1, loop 2 = column 3 ...
+//     dispense 2   : SetBlock(plate, 1, loop, 2, 2, 8)
+//                    loop 1 = column 2, loop 2 = column 4 ...
+//
+// WHERE THE FILE GOES
+//   C:\Program Files (x86)\Hamilton\Library\
+//
+// NAMING
+//   i_ = input, io_ = changed by the function, int = whole number
+// =====================================================================
+
+#ifndef __SET_SEQUENCEBLOCK_FORLOOPREPEAT_HSL__
+#define __SET_SEQUENCEBLOCK_FORLOOPREPEAT_HSL__ 1
+
+#include "HSLSeqLib.hsl"
+
+namespace SET_SEQUENCEBLOCK_FORLOOPREPEAT {
+
+// ---------------------------------------------------------------------
+// SetBlock
+// ---------------------------------------------------------------------
+// WHAT IT DOES
+//   Sets the sequence to one block of positions: current position = start
+//   of the block, end position (count) = end of the block.
+//   Put it right before an Aspirate or Dispense step that uses this
+//   sequence with "Sequence counting: Manually".
+//
+// PARAMETERS
+//   io_seq               (sequence) the sequence to set, e.g. ML_STAR.ALL_SampleTubes
+//                        or ML_STAR.Cos_96_DW_2mL_0001
+//   i_intFirstPos        (input, number) first position of the whole run, normally 1.
+//                        Use a later position to continue after other samples,
+//                        e.g. the 3 mL part after the 9 mL part on the same plate.
+//   i_intLoop            (input, number) loop number, starting at 1, e.g. loopCounter4
+//   i_intRepeat          (input, number) which repeat inside the loop, 1, 2, 3 or 4
+//                        (1 for the source tubes and for single transfers)
+//   i_intRepeatsPerLoop  (input, number) how many blocks one loop uses in this sequence:
+//                        source tubes = 1; plate = 1 for 250 uL, 2 for 500 uL, 4 for 1000 uL
+//   i_intBlockSize       (input, number) positions per block, normally 8 (8 channels)
+//
+// RETURNS (number) the start position that was set, or 0 if the block is
+//   outside the sequence (then nothing is changed and an error is traced)
+// ---------------------------------------------------------------------
+function SetBlock( sequence & io_seq, variable i_intFirstPos, variable i_intLoop,
+                   variable i_intRepeat, variable i_intRepeatsPerLoop,
+                   variable i_intBlockSize ) variable
+{
+    variable intBlock;   // block number, 0 = first block
+    variable intStart;   // first position of the block
+    variable intEnd;     // last position of the block
+    variable intTotal;   // all positions of the sequence
+
+    intBlock = (i_intLoop - 1) * i_intRepeatsPerLoop + (i_intRepeat - 1);
+    intStart = i_intFirstPos + intBlock * i_intBlockSize;
+    intEnd = intStart + i_intBlockSize - 1;
+    intTotal = SeqGetTotal(io_seq);
+
+    if ((intStart < 1) || (intStart > intTotal))
+    {
+        Trace("SetBlock ERROR: ", SeqGetName(io_seq), " start position ", intStart,
+              " is outside the sequence (1 to ", intTotal, "). Nothing changed.");
+        return (0);
+    }
+    if (intEnd > intTotal)
+    {
+        intEnd = intTotal;
+    }
+
+    // open the whole sequence first, so the new current position is always allowed
+    io_seq.SetCount(intTotal);
+    io_seq.SetCurrentPosition(intStart);
+    io_seq.SetCount(intEnd);
+
+    Trace("SetBlock: ", SeqGetName(io_seq), " loop ", i_intLoop, " repeat ", i_intRepeat,
+          " = positions ", intStart, " to ", intEnd);
+    return (intStart);
+}
+
+} // namespace SET_SEQUENCEBLOCK_FORLOOPREPEAT
+
+#endif
